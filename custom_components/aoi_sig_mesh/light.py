@@ -23,6 +23,7 @@ from .entity import AoiNodeEntity
 from .mesh.node import ROLE_LIGHTNESS
 
 LIGHTNESS_MAX = 0xFFFF
+HSL_LIGHTNESS_MAX = 0x7FFF  # In SIG Mesh HSL, 0x8000 (50%) is full color and 0xFFFF is white
 
 
 def brightness_to_lightness(brightness: int) -> int:
@@ -32,6 +33,18 @@ def brightness_to_lightness(brightness: int) -> int:
 
 def lightness_to_brightness(lightness: int) -> int:
     return max(1, round(lightness * 255 / LIGHTNESS_MAX))
+
+
+def brightness_to_hsl_lightness(brightness: int) -> int:
+    """Map HA RGB brightness 0-255 into SIG Mesh HSL lightness 0-32767 (0x7FFF = full color)."""
+    if brightness <= 0:
+        return 0
+    return max(1, round(min(255, brightness) * HSL_LIGHTNESS_MAX / 255))
+
+
+def hsl_lightness_to_brightness(lightness: int) -> int:
+    """Map SIG Mesh HSL lightness 1-32767 back into HA brightness 1-255."""
+    return max(1, min(255, round(lightness * 255 / HSL_LIGHTNESS_MAX)))
 
 
 def transition_ms(kwargs: dict[str, Any]) -> int | None:
@@ -87,6 +100,8 @@ class AoiLight(AoiNodeEntity, LightEntity):
             or self.record.state.lightness is None
         ):
             return None
+        if self._color_mode == ColorMode.HS:
+            return hsl_lightness_to_brightness(self.record.state.lightness)
         return lightness_to_brightness(self.record.state.lightness)
 
     @property
@@ -117,9 +132,21 @@ class AoiLight(AoiNodeEntity, LightEntity):
                 hs_color = self.hs_color
             elif self._color_mode == ColorMode.COLOR_TEMP:
                 kelvin = self.record.state.kelvin
+        use_hsl_scale = self._color_mode == ColorMode.HS and (
+            hs_color is not None or brightness is not None
+        )
+        lightness = (
+            None
+            if brightness is None
+            else (
+                brightness_to_hsl_lightness(brightness)
+                if use_hsl_scale
+                else brightness_to_lightness(brightness)
+            )
+        )
         await self.coordinator.async_turn_on(
             self.record.subentry_id,
-            lightness=None if brightness is None else brightness_to_lightness(brightness),
+            lightness=lightness,
             kelvin=kelvin,
             hue=None if hs_color is None else round(hs_color[0] * 65535 / 360) % 65536,
             saturation=None if hs_color is None else round(hs_color[1] * 65535 / 100),

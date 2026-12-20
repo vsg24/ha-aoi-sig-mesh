@@ -19,6 +19,8 @@ from mesh.models import (
     OP_CTL_TEMP_SET,
     OP_CTL_TEMP_STATUS,
     OP_HEALTH_ATTENTION_SET,
+    OP_HSL_SET,
+    OP_HSL_STATUS,
     OP_LIGHTNESS_SET,
     OP_LIGHTNESS_STATUS,
     OP_ONOFF_SET,
@@ -30,7 +32,7 @@ from mesh.models import (
 from mesh.network import MeshNetwork
 from mesh.node import MeshNode
 from mesh.proxy import AccessMessage, ProxyLink
-from mesh.quirks import Quirk, quirks_for
+from mesh.quirks import AIDOT_SOLAR_SPOTLIGHTS_SL5C, Quirk, quirks_for
 from tests.sim.mesh_sim import APP_KEY, CLIENT, NET_KEY, SimMesh, run
 
 
@@ -494,3 +496,63 @@ def test_reset_node_without_a_status_times_out():
             await NodeCommands(link, node_for(plug), Quirk.NONE, TidCounter()).reset_node()
 
     run(scenario(), timeout=10)
+
+
+def test_aidot_sl5c_turns_on_before_hsl_and_blinks_for_identify():
+    async def scenario():
+        sim = SimMesh()
+        lamp = sim.add_node("hsl", tuya_quirks=True)
+        link, state = await open_link(sim)
+        node = node_for(lamp)
+        quirks = quirks_for(*AIDOT_SOLAR_SPOTLIGHTS_SL5C)
+        commands = NodeCommands(link, node, quirks, TidCounter())
+        await commands.turn_on(currently_on=False, lightness=0x7FFF, hue=21845, saturation=0xFFFF)
+        assert sets(lamp) == [(0x00B0, OP_ONOFF_SET), (0x00B0, OP_HSL_SET)]
+        assert (lamp.on, lamp.lightness, lamp.hue, lamp.saturation) == (True, 0x7FFF, 21845, 0xFFFF)
+        assert (state.on, state.lightness, state.hue) == (True, 0x7FFF, 21845)
+
+        lamp.received.clear()
+        await commands.turn_off()
+        assert sets(lamp) == [(0x00B0, OP_ONOFF_SET)]
+        assert lamp.on is False
+
+        lamp.received.clear()
+        await commands.identify(currently_on=False)
+        await asyncio.sleep(0.01)
+        assert sets(lamp) == [(0x00B0, OP_ONOFF_SET_UNACK)] * 6
+        assert lamp.attention == 0
+        assert lamp.on is False
+
+    run(scenario())
+
+
+def test_hsl_only_node_lightness_falls_back_to_hsl_set():
+    async def scenario():
+        sim = SimMesh()
+        lamp = sim.add_node("hsl")
+        lamp.on = True
+        link, _ = await open_link(sim)
+        node = node_for(lamp)
+        node.models.pop("lightness")
+        await NodeCommands(link, node, Quirk.NONE, TidCounter()).turn_on(
+            currently_on=True, lightness=0x4000
+        )
+        assert sets(lamp) == [(0x00B0, OP_HSL_SET)]
+        assert lamp.lightness == 0x4000
+
+    run(scenario())
+
+
+def test_apply_status_onoff_authoritative_prevents_false_on():
+    state = NodeState(on=False)
+    apply_status(state, msg(OP_LIGHTNESS_STATUS, "0080"), onoff_authoritative=True)
+    assert (state.on, state.lightness) == (False, 0x8000)
+    apply_status(state, msg(OP_HSL_STATUS, "ff7f3412ffff"), onoff_authoritative=True)
+    assert (state.on, state.lightness, state.hue, state.saturation) == (
+        False,
+        0x7FFF,
+        0x1234,
+        0xFFFF,
+    )
+    apply_status(state, msg(OP_LIGHTNESS_STATUS, "0080"), onoff_authoritative=False)
+    assert state.on is True

@@ -14,7 +14,7 @@ from mesh.pdu import (
     encrypt_network_pdu,
     proxy_pdus,
 )
-from mesh.transport import make_segment_ack, parse_lower_access
+from mesh.transport import make_segment_ack, parse_lower_access, segmented_access
 from tests.mesh.test_proxy import make_link
 from tests.sim.mesh_sim import APP_KEY, CLIENT, NET_KEY, SimMesh, run
 
@@ -304,3 +304,47 @@ def test_group_segmented_send_does_not_wait_for_acks(monkeypatch):
     run(scenario(), timeout=0.5)  # no Segment Ack ever comes from a group
     assert [pdu.dst for pdu in sim.from_client] == [0xC000] * 6 * (1 + proxy.SEGMENT_RETRANSMITS)
     assert len(sent) == len(set(sent))  # every send has a fresh seq
+
+
+def test_incomplete_incoming_segmented_message_triggers_partial_block_ack(monkeypatch):
+    monkeypatch.setattr(proxy, "SEGMENT_RX_ACK_DELAY", 0.02)
+    sim = SimMesh()
+    node = sim.add_node("ctl")
+    received = []
+
+    async def scenario():
+        _, _, link = make_link(sim)
+        link._on_message = received.append
+        access = bytes([0x82, 0x04]) + bytes(range(20))  # 22-byte payload -> 3 segments
+        from mesh.transport import SEQ_ZERO_MASK, encrypt_upper
+
+        seq_auth = 10
+        upper = encrypt_upper(
+            APP_KEY,
+            akf=1,
+            szmic=0,
+            seq=seq_auth,
+            src=node.unicast,
+            dst=CLIENT,
+            iv_index=0,
+            access_payload=access,
+        )
+        segments = segmented_access(
+            upper, akf=1, aid=sim.aid, szmic=0, seq_zero=seq_auth & SEQ_ZERO_MASK
+        )
+        sim.filter_addresses.add(CLIENT)
+        # Deliver segment 0 and segment 2; segment 1 is lost.
+        sim._send_network(node.unicast, CLIENT, segments[0], seq=seq_auth)
+        sim._send_network(node.unicast, CLIENT, segments[2], seq=seq_auth + 2)
+        await asyncio.sleep(0.06)
+        assert not received
+        assert [ack.block_ack for ack in sim.acks_from_client] == [0b101]
+
+        # Now segment 1 arrives on retransmit: message completes and full ack is sent.
+        sim._send_network(node.unicast, CLIENT, segments[1], seq=seq_auth + 3)
+        await asyncio.sleep(0.02)
+        assert len(received) == 1
+        assert sim.acks_from_client[-1].block_ack == 0b111
+        await link.close()
+
+    run(scenario())

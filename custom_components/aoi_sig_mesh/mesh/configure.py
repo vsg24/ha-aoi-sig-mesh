@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
+from . import proxy
 from .config import (
     OP_APPKEY_STATUS,
     OP_COMPOSITION_STATUS,
@@ -48,6 +49,7 @@ _LOGGER = logging.getLogger(__name__)
 
 STATUS_KEY_INDEX_ALREADY_STORED = 0x06  # a DIFFERENT key is stored at that index
 RANGE_ATTEMPTS = 2
+CONFIG_TIMEOUT_MULTIPLIER = 2.0  # segmented Composition/AppKey exchanges need more headroom
 
 # Generic OnOff first: it is the one model every light and plug has.
 BIND_ORDER: tuple[tuple[str, int], ...] = (
@@ -86,9 +88,14 @@ async def configure_node(
     Updates ``node`` in place (element count, CID/PID/VID, models, kelvin range).
     """
     dev_key = node.dev_key
+    config_timeout = proxy.REQUEST_TIMEOUT * CONFIG_TIMEOUT_MULTIPLIER
     try:
         reply = await link.request(
-            node.unicast, config_composition_get(0), OP_COMPOSITION_STATUS, dev_key=dev_key
+            node.unicast,
+            config_composition_get(0),
+            OP_COMPOSITION_STATUS,
+            dev_key=dev_key,
+            timeout=config_timeout,
         )
         composition = parse_composition_status(reply.params)
     except (MeshError, ValueError) as err:
@@ -100,6 +107,7 @@ async def configure_node(
             config_appkey_add(network.net_key_index, network.app_key_index, network.app_key),
             OP_APPKEY_STATUS,
             dev_key=dev_key,
+            timeout=config_timeout,
         )
         status = parse_status_code(reply.params)
     except MeshError as err:
@@ -117,6 +125,7 @@ async def configure_node(
     node.apply_composition(composition)
 
     result = ConfigureResult()
+    bindable = [role for role, _ in BIND_ORDER if role in node.models]
     for role, model_id in BIND_ORDER:
         if role not in node.models:
             continue
@@ -127,8 +136,11 @@ async def configure_node(
             config_model_app_bind(element, network.app_key_index, model_id),
             OP_MODEL_APP_STATUS,
             f"bind {role}",
+            timeout=config_timeout,
         ):
             result.bound.append(role)
+    if bindable and not result.bound:
+        raise ConfigureError("bind", "no model could be bound to the AppKey")
 
     if publish:
         for role, model_id in BIND_ORDER:
@@ -137,7 +149,14 @@ async def configure_node(
             access = config_model_publication_set(
                 node.models[role], network.address, network.app_key_index, model_id
             )
-            if await _config_step(link, node, access, OP_PUBLICATION_STATUS, f"publication {role}"):
+            if await _config_step(
+                link,
+                node,
+                access,
+                OP_PUBLICATION_STATUS,
+                f"publication {role}",
+                timeout=config_timeout,
+            ):
                 result.published.append(role)
 
     if ROLE_CTL in result.bound or ROLE_CTL_TEMP in result.bound:
@@ -159,10 +178,18 @@ async def configure_node(
 
 
 async def _config_step(
-    link: ProxyLink, node: MeshNode, access: bytes, opcode: int, what: str
+    link: ProxyLink,
+    node: MeshNode,
+    access: bytes,
+    opcode: int,
+    what: str,
+    *,
+    timeout: float | None = None,
 ) -> bool:
     try:
-        reply = await link.request(node.unicast, access, opcode, dev_key=node.dev_key)
+        reply = await link.request(
+            node.unicast, access, opcode, dev_key=node.dev_key, timeout=timeout
+        )
         status = parse_status_code(reply.params)
     except (LinkClosedError, SeqNotSaved):
         raise  # the setup was interrupted, not refused: it must run again on the next connect

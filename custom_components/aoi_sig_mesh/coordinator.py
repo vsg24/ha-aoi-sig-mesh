@@ -64,6 +64,8 @@ RSSI_INTERVAL = timedelta(seconds=60)
 REPLAY_SAVE_INTERVAL = timedelta(seconds=30)  # replay cache changes are saved in batches
 SAVE_RETRY_MIN = 1.0  # seconds; a failed save is retried, doubling up to SAVE_RETRY_MAX
 SAVE_RETRY_MAX = 60.0
+CONFIGURE_RETRY_MIN = 5.0  # seconds; failed setup retries while connected, doubling up to MAX
+CONFIGURE_RETRY_MAX = 60.0
 LINK_DOWN_GRACE = 30.0  # seconds without a link before nodes go unavailable
 NO_PROXY_ISSUE_AFTER = 600.0  # seconds without a link before the repair issue
 FAILURES_UNAVAILABLE = 3  # unanswered requests in a row
@@ -211,6 +213,8 @@ class MeshCoordinator:
         self._saver = StateSaver(hass, store, self._on_saved, self._on_save_failed)
         self._save_retry: CALLBACK_TYPE | None = None
         self._save_backoff = SAVE_RETRY_MIN
+        self._configure_retry: CALLBACK_TYPE | None = None
+        self._configure_backoff = CONFIGURE_RETRY_MIN
         self._stopping = False
         self._stopped = asyncio.Event()  # set with _stopping: commands stop waiting for a link
         self._shutdown: asyncio.Task[None] | None = None
@@ -493,6 +497,7 @@ class MeshCoordinator:
         if self._save_retry is not None:
             self._save_retry()
             self._save_retry = None
+        self._cancel_configure_retry()
         await self.manager.stop()
         for task in list(self._tasks):
             task.cancel()
@@ -525,16 +530,52 @@ class MeshCoordinator:
         One pass at a time, so a catch-up after a failed save never sets up a node twice.
         """
         async with self._pass_lock:
+            needs_retry = False
             for record in list(self.nodes.values()):
-                if not record.configured and link.is_connected:
-                    await self._async_configure(link, record)
+                if (
+                    not record.configured
+                    and link.is_connected
+                    and not await self._async_configure(link, record)
+                ):
+                    needs_retry = True
+            if needs_retry and link.is_connected:
+                self._schedule_configure_retry()
+            elif not any(not record.configured for record in self.nodes.values()):
+                self._cancel_configure_retry()
             await self._async_refresh_all(link)
+
+    @callback
+    def _schedule_configure_retry(self) -> None:
+        """Retry failed node setup while the proxy link stays up (idle_timeout=0 never drops)."""
+        if self._stopping or self._configure_retry is not None:
+            return
+        delay = self._configure_backoff
+        self._configure_backoff = min(delay * 2, CONFIGURE_RETRY_MAX)
+        self._configure_retry = async_call_later(self.hass, delay, self._retry_configure)
+
+    @callback
+    def _cancel_configure_retry(self) -> None:
+        if self._configure_retry is not None:
+            self._configure_retry()
+            self._configure_retry = None
+        self._configure_backoff = CONFIGURE_RETRY_MIN
+
+    @callback
+    def _retry_configure(self, _now: datetime) -> None:
+        self._configure_retry = None
+        if self._stopping:
+            return
+        if (link := self.manager.link) is not None and any(
+            not record.configured for record in self.nodes.values()
+        ):
+            self._spawn(self._async_connect_pass(link), "aoi_sig_mesh configure retry")
 
     @callback
     def _on_disconnected(self) -> None:
         # "Heard since connecting": reset here, not in _async_on_connected, because the
         # proxy's first beacon arrives while the link is still starting (before that runs).
         self._heard = False
+        self._cancel_configure_retry()
         self._notify(None)
         if not self._stopping:
             self._link_down()
@@ -633,7 +674,9 @@ class MeshCoordinator:
         record.last_seen = dt_util.utcnow()
         record.failures = 0
         record.available = True
-        onoff_authoritative = ROLE_ONOFF in record.node.models
+        onoff_authoritative = (
+            Quirk.OFF_VIA_ONOFF in record.quirks and ROLE_ONOFF in record.node.models
+        )
         # Seen (above) whichever element spoke; the state only from the one owning the model.
         update = (
             apply_status(record.state, message, onoff_authoritative=onoff_authoritative)
@@ -716,7 +759,7 @@ class MeshCoordinator:
 
     # configuration and polling
 
-    async def _async_configure(self, link: ProxyLink, record: NodeRecord) -> None:
+    async def _async_configure(self, link: ProxyLink, record: NodeRecord) -> bool:
         node = replace(record.node, models=dict(record.node.models))
         before = capabilities(node)
         publish = bool(self.entry.options.get(CONF_PUBLISH_SETUP, DEFAULT_PUBLISH_SETUP))
@@ -724,10 +767,18 @@ class MeshCoordinator:
             async with asyncio.timeout(CONFIGURE_TIMEOUT):
                 result = await configure_node(link, self.network, node, publish=publish)
         except (ConfigureError, LinkClosedError, TimeoutError, SeqNotSaved) as err:
-            _LOGGER.warning(
-                "%s: setup on the mesh failed, retrying next connect: %s", record.title, err
-            )
-            return
+            if link.is_connected:
+                _LOGGER.warning(
+                    "%s: setup on the mesh failed, retrying in %.0f s: %s",
+                    record.title,
+                    self._configure_backoff,
+                    err,
+                )
+            else:
+                _LOGGER.warning(
+                    "%s: setup on the mesh failed, retrying next connect: %s", record.title, err
+                )
+            return False
         finally:
             self.manager.touch()  # a long setup must not count as idle time
         _LOGGER.info(
@@ -754,6 +805,7 @@ class MeshCoordinator:
             data[CONF_ROLE] = record.role
         self.hass.config_entries.async_update_subentry(self.entry, subentry, data=data)
         self._update_device_info(record)
+        return True
 
     @callback
     def _update_device_info(self, record: NodeRecord) -> None:
@@ -798,7 +850,10 @@ class MeshCoordinator:
             _LOGGER.debug("%s: the last round of reads is still running", self.entry.title)
             return
         if (link := self.manager.link) is not None:
-            self._spawn(self._async_refresh_all(link), "aoi_sig_mesh poll")
+            if any(not record.configured for record in self.nodes.values()):
+                self._spawn(self._async_connect_pass(link), "aoi_sig_mesh poll configure")
+            else:
+                self._spawn(self._async_refresh_all(link), "aoi_sig_mesh poll")
 
     @callback
     def _failed(self, record: NodeRecord) -> None:
@@ -974,7 +1029,7 @@ class MeshCoordinator:
         if record.role == ROLE_SWITCH:  # a switch sends Generic OnOff only
             lightness = kelvin = hue = saturation = None
         if hue is not None and lightness is None:
-            lightness = record.state.lightness or 0xFFFF
+            lightness = min(record.state.lightness, 0x7FFF) if record.state.lightness else 0x7FFF
         if (
             lightness is not None
             and kelvin is None

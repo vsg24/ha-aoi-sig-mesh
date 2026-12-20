@@ -61,5 +61,6 @@ MANUFACTURERS: Final[dict[int, str]] = {
     0x02E5: "Espressif",
     0x02FF: "Silicon Labs",
     0x038F: "Xiaomi",
+    0x0504: "PHYPLUS",
     0x07D0: "Tuya",
 }

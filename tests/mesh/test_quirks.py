@@ -1,6 +1,14 @@
 import pytest
 
-from mesh.quirks import CID_TUYA, QUIRKS, Quirk, is_vendor_opcode, quirks_for
+from mesh.quirks import (
+    AIDOT_SOLAR_SPOTLIGHTS_SL5C,
+    CID_AIDOT,
+    CID_TUYA,
+    QUIRKS,
+    Quirk,
+    is_vendor_opcode,
+    quirks_for,
+)
 
 
 def test_tuya_wildcard_covers_every_pid():
@@ -9,6 +17,15 @@ def test_tuya_wildcard_covers_every_pid():
         assert Quirk.OFF_VIA_ONOFF in flags
         assert Quirk.ON_BEFORE_SET in flags
         assert Quirk.IGNORE_VENDOR_OPCODES in flags
+
+
+def test_aidot_sl5c_and_wildcard_quirks():
+    for cid, pid in (AIDOT_SOLAR_SPOTLIGHTS_SL5C, (CID_AIDOT, 0x9999), (CID_AIDOT, None)):
+        flags = quirks_for(cid, pid)
+        assert Quirk.OFF_VIA_ONOFF in flags
+        assert Quirk.ON_BEFORE_SET in flags
+        assert Quirk.IGNORE_VENDOR_OPCODES in flags
+        assert Quirk.BLINK_FOR_IDENTIFY in flags
 
 
 def test_unknown_vendor_and_missing_cid_follow_the_spec():

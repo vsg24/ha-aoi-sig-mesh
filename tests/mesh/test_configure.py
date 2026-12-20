@@ -203,6 +203,15 @@ def test_a_refused_bind_leaves_the_role_out_of_bound_and_published():
     assert (bulb.unicast, 0x1300) not in bulb.publications
 
 
+def test_refusing_every_drivable_bind_raises_configure_error():
+    sim = SimMesh()
+    plug = sim.add_node("onoff", configured=False)
+    plug.refuse_bind = {0x1000}
+    _, err = configure(sim, plug)
+    assert isinstance(err, ConfigureError)
+    assert err.step == "bind"
+
+
 def test_a_refused_health_bind_does_not_fail_the_setup():
     """Health is bound last and only for identify, which falls back to a blink without it."""
     sim = SimMesh()

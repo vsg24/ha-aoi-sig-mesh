@@ -196,6 +196,13 @@ class SegmentReassembler:
             self._partial.pop(src, None)
             self._done.pop(src, None)
 
+    def partial_ack(self, src: int) -> tuple[int, int] | None:
+        """(seq_zero, block_ack) for an incomplete segmented message from ``src``, if any."""
+        partial = self._partial.get(src)
+        if partial is None:
+            return None
+        return partial.seq_auth & SEQ_ZERO_MASK, partial.block_ack
+
     def add(self, src: int, net_seq: int, seg: LowerAccess, *, iv_index: int) -> SegmentResult:
         ignore = SegmentResult(None, 0, seg.seq_zero, False)
         if not seg.seg or seg.seg_o > seg.seg_n:

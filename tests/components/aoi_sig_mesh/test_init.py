@@ -315,6 +315,50 @@ async def test_a_setup_cut_short_by_a_drop_is_retried_on_the_next_connect(
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_a_failed_setup_while_connected_is_retried_automatically(
+    hass: HomeAssistant, sim: SimMesh, radio: SimRadio, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When idle_timeout=0 keeps the link up, a transient setup failure must still retry."""
+    monkeypatch.setattr(coordinator_module, "CONFIGURE_RETRY_MIN", 1.0)
+    lamp = sim.add_node("hsl", unicast=0x00B0, configured=False)
+    real_configure = coordinator_module.configure_node
+    attempts = 0
+
+    async def flaky_configure(*args: Any, **kwargs: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ConfigureError("composition", "timed out")
+        return await real_configure(*args, **kwargs)
+
+    radio.advertise()
+    unconfigured = {
+        **node_data(lamp),
+        "models": {},
+        "cid": None,
+        "pid": None,
+        "vid": None,
+        CONF_ROLE: None,
+        CONF_CONFIGURED: False,
+    }
+    entry = make_entry(("Solar spot", unconfigured))
+    with patch.object(coordinator_module, "configure_node", flaky_configure):
+        coordinator = await setup_entry(hass, entry)
+        record = next(iter(coordinator.nodes.values()))
+        await until(lambda: attempts == 1 and coordinator.connected)
+        assert record.configured is False
+        assert hass.states.get("switch.solar_spot") is not None
+
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=1.5))
+        await until(lambda: entry.subentries[record.subentry_id].data[CONF_CONFIGURED])
+        await until(lambda: hass.states.get("light.solar_spot") is not None)
+
+    assert attempts == 2
+    assert entry.subentries[record.subentry_id].data[CONF_ROLE] == "light"
+    assert hass.states.get("switch.solar_spot") is None
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_a_healthy_network_raises_no_keys_issue(hass: HomeAssistant, bulb_entry: Any) -> None:
     issue_id = f"keys_rejected_{bulb_entry.entry_id}"
 

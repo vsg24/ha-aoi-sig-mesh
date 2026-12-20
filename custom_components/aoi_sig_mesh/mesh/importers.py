@@ -214,7 +214,7 @@ def import_tuya_entry(
 
 NRF_DEFAULT_TITLE = "nRF Mesh network"
 # The SIG models we drive: a node with none of them is not imported.
-DRIVABLE_ROLES = (ROLE_ONOFF, ROLE_LIGHTNESS, ROLE_CTL)
+DRIVABLE_ROLES = (ROLE_ONOFF, ROLE_LIGHTNESS, ROLE_CTL, ROLE_HSL)
 
 
 class NrfImportError(MeshError):

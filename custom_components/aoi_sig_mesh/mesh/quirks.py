@@ -8,20 +8,30 @@ import enum
 class Quirk(enum.Flag):
     NONE = 0
     OFF_VIA_ONOFF = enum.auto()  # turn off with Generic OnOff OFF instead of Lightness 0
-    ON_BEFORE_SET = enum.auto()  # a Lightness/CTL Set while off is ignored: send OnOff ON first
+    ON_BEFORE_SET = enum.auto()  # a Lightness/CTL/HSL Set while off is ignored: send OnOff ON first
     IGNORE_VENDOR_OPCODES = enum.auto()  # drop vendor messages (Tuya time requests) quietly
+    BLINK_FOR_IDENTIFY = enum.auto()  # blink via OnOff directly instead of Health Attention
 
 
 CID_TUYA = 0x07D0
 
-# AiDot SL5C quirk: Generic OnOff OFF is required to turn off the light.
-# Lightness Set is ignored while off, so send OnOff ON first.
+# AiDot / Linkind SL5C (PHYPLUS PHY6212):
+# - Lightness 0 dims to minimum instead of turning off: Generic OnOff OFF is required.
+# - Lightness/CTL/HSL Set while off is ignored: send Generic OnOff ON first.
+# - Health Attention ACKs without a visible blink: blink via OnOff directly.
 CID_AIDOT = 0x0504
 AIDOT_SOLAR_SPOTLIGHTS_SL5C = (CID_AIDOT, 0x6212)
+AIDOT_QUIRKS = (
+    Quirk.OFF_VIA_ONOFF
+    | Quirk.ON_BEFORE_SET
+    | Quirk.IGNORE_VENDOR_OPCODES
+    | Quirk.BLINK_FOR_IDENTIFY
+)
 
 QUIRKS: dict[tuple[int, int | None], Quirk] = {
     (CID_TUYA, None): Quirk.OFF_VIA_ONOFF | Quirk.ON_BEFORE_SET | Quirk.IGNORE_VENDOR_OPCODES,
-    AIDOT_SOLAR_SPOTLIGHTS_SL5C: Quirk.OFF_VIA_ONOFF,
+    (CID_AIDOT, None): AIDOT_QUIRKS,
+    AIDOT_SOLAR_SPOTLIGHTS_SL5C: AIDOT_QUIRKS,
 }
 
 VENDOR_OPCODE_MIN = 0xC00000

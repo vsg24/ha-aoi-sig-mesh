@@ -38,7 +38,9 @@ from custom_components.aoi_sig_mesh.const import DOMAIN, ROLE_LIGHT
 from custom_components.aoi_sig_mesh.coordinator import MeshCoordinator
 from custom_components.aoi_sig_mesh.light import (
     AoiLight,
+    brightness_to_hsl_lightness,
     brightness_to_lightness,
+    hsl_lightness_to_brightness,
     lightness_to_brightness,
 )
 from custom_components.aoi_sig_mesh.mesh.control import NodeState
@@ -75,6 +77,17 @@ def test_brightness_scales_round_trip() -> None:
     assert lightness_to_brightness(0xFFFF) == 255
     assert lightness_to_brightness(1) == 1  # on but very dim is never brightness 0
     assert all(lightness_to_brightness(brightness_to_lightness(b)) == b for b in range(1, 256))
+
+
+def test_hsl_brightness_scales_round_trip() -> None:
+    assert brightness_to_hsl_lightness(0) == 0
+    assert brightness_to_hsl_lightness(255) == 0x7FFF
+    assert hsl_lightness_to_brightness(0x7FFF) == 255
+    assert hsl_lightness_to_brightness(0xFFFF) == 255
+    assert hsl_lightness_to_brightness(1) == 1
+    assert all(
+        hsl_lightness_to_brightness(brightness_to_hsl_lightness(b)) == b for b in range(1, 256)
+    )
 
 
 async def test_the_bulb_is_a_tunable_white_light(hass: HomeAssistant, bulb_entry: Any) -> None:
@@ -129,17 +142,38 @@ async def test_hsl_light_accepts_color_and_reports_mesh_state(
         hass, entity_id, SERVICE_TURN_ON, **{ATTR_HS_COLOR: (120, 75), ATTR_BRIGHTNESS: 128}
     )
 
+    expected_hsl_lightness = brightness_to_hsl_lightness(128)
     assert node.on
-    assert node.lightness == 128 * 257
+    assert node.lightness == expected_hsl_lightness
     assert node.hue == 21845
     assert node.saturation == 49151
     sent = [params for _dst, opcode, params in node.received if opcode == OP_HSL_SET]
-    assert struct.unpack_from("<HHHB", sent[-1])[:3] == (128 * 257, 21845, 49151)
+    assert struct.unpack_from("<HHHB", sent[-1])[:3] == (expected_hsl_lightness, 21845, 49151)
     state = hass.states.get(entity_id)
     assert state.attributes[ATTR_SUPPORTED_COLOR_MODES] == [ColorMode.HS]
     assert state.attributes[ATTR_COLOR_MODE] == ColorMode.HS
     assert state.attributes[ATTR_HS_COLOR] == pytest.approx((120, 75), abs=0.01)
     assert state.attributes[ATTR_BRIGHTNESS] == 128
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_spec_light_brightness_turn_on_stays_on_after_settle(
+    hass: HomeAssistant, sim: SimMesh, radio: SimRadio
+) -> None:
+    """A non-quirk light (CID != Tuya/AiDot) turns on via Lightness Set without OnOff Set."""
+    node = sim.add_node("lightness", unicast=0x00D2)
+    radio.advertise()
+    entry = make_entry(("Spec lamp", {**node_data(node), "cid": 0x0059}))
+    coordinator = await setup_entry(hass, entry)
+    await until(lambda: coordinator.connected and node.received)
+    entity_id = "light.spec_lamp"
+    await until(lambda: hass.states.get(entity_id) is not None)
+
+    await turn_entity(hass, entity_id, SERVICE_TURN_ON, **{ATTR_BRIGHTNESS: 128})
+
+    assert node.on is True
+    assert hass.states.get(entity_id).state == "on"
+    assert hass.states.get(entity_id).attributes[ATTR_BRIGHTNESS] == 128
     await hass.config_entries.async_unload(entry.entry_id)
 
 

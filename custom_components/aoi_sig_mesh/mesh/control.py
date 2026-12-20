@@ -231,14 +231,20 @@ class NodeCommands:
             return
         if kelvin is not None:
             kelvin = self._clamp(kelvin)
-        # A Set while off is ignored by Tuya; a temperature-only Set never turns a light on.
-        if not currently_on and (Quirk.ON_BEFORE_SET in self._quirks or lightness is None):
+        # A Set while off is ignored by Tuya/AiDot; a temperature-only Set never turns a light on.
+        # Nodes that control power via Generic OnOff also need OnOff ON first so their OnOff state
+        # updates alongside the level/color change.
+        if not currently_on and (
+            Quirk.ON_BEFORE_SET in self._quirks
+            or Quirk.OFF_VIA_ONOFF in self._quirks
+            or lightness is None
+        ):
             await self._onoff(True)
         if hue is not None and saturation is not None:
             address = models[ROLE_HSL]
             tid = self._tids.next(address)
             access = hsl_set(
-                0xFFFF if lightness is None else lightness,
+                0x7FFF if lightness is None else lightness,
                 hue,
                 saturation,
                 tid,
@@ -250,11 +256,16 @@ class NodeCommands:
             tid = self._tids.next(address)
             access = ctl_set(lightness, kelvin, tid, transition_ms=transition_ms)
             await self._link.request(address, access, OP_CTL_STATUS)
-        elif lightness is not None:
+        elif lightness is not None and ROLE_LIGHTNESS in models:
             address = models[ROLE_LIGHTNESS]
             tid = self._tids.next(address)
             access = lightness_set(lightness, tid, transition_ms=transition_ms)
             await self._link.request(address, access, OP_LIGHTNESS_STATUS)
+        elif lightness is not None and ROLE_HSL in models:
+            address = models[ROLE_HSL]
+            tid = self._tids.next(address)
+            access = hsl_set(lightness, 0, 0, tid, transition_ms=transition_ms)
+            await self._link.request(address, access, OP_HSL_STATUS)
         elif kelvin is not None:
             address = models[ROLE_CTL_TEMP]
             tid = self._tids.next(address)
@@ -312,11 +323,11 @@ class NodeCommands:
         )
 
     async def identify(self, *, currently_on: bool) -> None:
-        """Blink lights three times; use Health Attention for plugs.
+        """Ask the node to show itself via Health Attention, falling back to blinking a light.
 
-        A Health Attention acknowledgment does not guarantee a visible indication, so lights
-        use Generic OnOff directly. Plugs never blink, since toggling one could switch off
-        whatever is plugged in.
+        Plugs never blink, since toggling one could switch off whatever is plugged in. Lights
+        with ``Quirk.BLINK_FOR_IDENTIFY`` blink directly because their firmware acknowledges
+        Health Attention without a visible indication.
         """
         if not self._node.is_light:
             if ROLE_HEALTH not in self._node.models:
@@ -329,6 +340,19 @@ class NodeCommands:
                 attempts=2,
             )
             return
+        if ROLE_HEALTH in self._node.models and Quirk.BLINK_FOR_IDENTIFY not in self._quirks:
+            try:
+                await self._link.request(
+                    self._node.models[ROLE_HEALTH],
+                    health_attention_set(ATTENTION_SECONDS, ack=True),
+                    OP_HEALTH_ATTENTION_STATUS,
+                    timeout=ATTENTION_TIMEOUT,
+                    attempts=2,
+                )
+            except MeshTimeout:
+                pass  # unbound or ignored Health Server: fall back to blinking
+            else:
+                return
         address = self._address(ROLE_ONOFF)
         on = currently_on
         try:

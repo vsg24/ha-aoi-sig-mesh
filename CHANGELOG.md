@@ -11,6 +11,14 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.1.2
+
+- Fix Linkind / AiDot SL5C (`CID 0x0504`) quirks: enable `ON_BEFORE_SET`, `IGNORE_VENDOR_OPCODES`, and `BLINK_FOR_IDENTIFY` across all PHYPLUS/AiDot PIDs so turning on with brightness/color works from off and Identify blinks visibly.
+- Automatically retry failed post-provisioning mesh setup (`configure_node`) with backoff while the proxy link remains connected, fail setup if zero models could be bound, and send partial Segment Block Acks with increased Config timeouts so freshly provisioned lamps reliably finish onboarding (stop flashing and switch from temporary switch/plug to light).
+- Scope `onoff_authoritative` status handling to `OFF_VIA_ONOFF` devices so spec-compliant lights do not snap back in Home Assistant after Lightness/CTL/HSL commands.
+- Map RGB/HS brightness (`0–255`) to SIG Mesh HSL lightness `0–32767` (`0x7FFF`) so colors stay saturated at full brightness instead of washing out to white.
+- Restore Health Attention identify on standard lights (fixing broken identify tests) while keeping direct blink identify for AiDot lights, and include `ROLE_HSL` in nRF Mesh drivable roles.
+
 ## 0.1.1
 
 - Add SIG Mesh HSL/RGB color control and preserving the selected color when adjusting brightness.

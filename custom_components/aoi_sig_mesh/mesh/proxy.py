@@ -48,11 +48,12 @@ _LOGGER = logging.getLogger(__name__)
 
 # Read at call time, so tests can shorten them with monkeypatch.
 DEFAULT_TTL = 5
-REQUEST_TIMEOUT = 2.0
+REQUEST_TIMEOUT = 3.0
 REQUEST_ATTEMPTS = 3
 FILTER_TIMEOUT = 2.0
-SEGMENT_ACK_TIMEOUT = 1.0
-SEGMENT_RETRANSMITS = 2
+SEGMENT_ACK_TIMEOUT = 1.5
+SEGMENT_RETRANSMITS = 3
+SEGMENT_RX_ACK_DELAY = 0.25  # Mesh Profile 3.5.3.3 partial Block Ack timer
 SEGMENT_GROUP_INTERVAL = 0.1  # between the repeats of a segmented group send
 
 GROUP_ADDRESS_MIN = 0xC000  # group addresses, including all-nodes 0xFFFF
@@ -132,6 +133,7 @@ class ProxyLink:
         self._outgoing: _Outgoing | None = None
         self._too_far_warned: int | None = None  # the last too-far beacon IV index warned about
         self._tasks: set[asyncio.Task[None]] = set()
+        self._ack_timers: dict[int, asyncio.TimerHandle] = {}
         self._closed = False
         self.filter_ok = False
         transport.set_notify_callback(self._on_notify)
@@ -241,6 +243,9 @@ class ProxyLink:
         """Forget a reset and re-provisioned node's elements, so its restarted SEQ is accepted."""
         self._network.forget_replay(first, count)
         self._segments.forget(first, count)
+        for src in range(first, first + count):
+            if (timer := self._ack_timers.pop(src, None)) is not None:
+                timer.cancel()
 
     # sending
 
@@ -488,8 +493,13 @@ class ProxyLink:
             self._on_upper(net.src, net.dst, iv_index, lower.akf, lower.aid, 0, net.seq, lower.data)
             return
         result = self._segments.add(net.src, net.seq, lower, iv_index=iv_index)
-        if result.send_ack and net.dst == network.address:
-            self._spawn(self._send_ack(net.src, result.seq_zero, result.block_ack))
+        if net.dst == network.address:
+            if result.send_ack:
+                if (timer := self._ack_timers.pop(net.src, None)) is not None:
+                    timer.cancel()
+                self._spawn(self._send_ack(net.src, result.seq_zero, result.block_ack))
+            elif result.block_ack:
+                self._schedule_partial_ack(net.src)
         done = result.message
         if done is not None:
             self._on_upper(
@@ -502,6 +512,23 @@ class ProxyLink:
                 done.seq_auth,
                 done.upper,
             )
+
+    def _schedule_partial_ack(self, src: int) -> None:
+        """Send a partial Block Ack if the rest of a segmented message has not arrived yet."""
+        if src in self._ack_timers or self._closed:
+            return
+        self._ack_timers[src] = asyncio.get_running_loop().call_later(
+            SEGMENT_RX_ACK_DELAY, self._send_partial_ack, src
+        )
+
+    def _send_partial_ack(self, src: int) -> None:
+        self._ack_timers.pop(src, None)
+        if self._closed:
+            return
+        pending = self._segments.partial_ack(src)
+        if pending is not None:
+            seq_zero, block_ack = pending
+            self._spawn(self._send_ack(src, seq_zero, block_ack))
 
     def _on_segment_ack(self, src: int, ack: SegmentAck) -> None:
         outgoing = self._outgoing
@@ -590,6 +617,9 @@ class ProxyLink:
         self._filter_event.set()
         if self._outgoing is not None:
             self._outgoing.event.set()
+        for timer in self._ack_timers.values():
+            timer.cancel()
+        self._ack_timers.clear()
         for task in self._tasks:
             task.cancel()
         if notify and self._on_close is not None:
