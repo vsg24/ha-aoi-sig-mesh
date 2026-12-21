@@ -46,6 +46,12 @@ OP_HSL_SET_UNACK = 0x8277
 OP_HSL_STATUS = 0x8278
 OP_HSL_TARGET_STATUS = 0x8279
 
+# AiDot / Telink vendor model (0x0211:0000) property Get/Status opcodes (wire bytes F1/F2 11 02).
+OP_AIDOT_VENDOR_GET = 0xF11102
+OP_AIDOT_VENDOR_STATUS = 0xF21102
+AIDOT_PROP_BATTERY = 0x1000
+BATTERY_MAX = 100
+
 KELVIN_MIN = 800
 KELVIN_MAX = 20000
 LIGHTNESS_MAX = 0xFFFF
@@ -234,6 +240,20 @@ def health_attention_set(seconds: int, *, ack: bool = False) -> bytes:
     return encode_opcode(opcode) + bytes([min(max(seconds, 0), 0xFF)])
 
 
+def aidot_battery_get(tid: int) -> bytes:
+    """Query AiDot / Linkind solar spotlight battery state (vendor property 0x1000)."""
+    return encode_opcode(OP_AIDOT_VENDOR_GET) + struct.pack("<BH", tid & 0xFF, AIDOT_PROP_BATTERY)
+
+
+@dataclass(frozen=True)
+class BatteryStatus:
+    """Battery percentage and optional charging/external-power flags from an AiDot node."""
+
+    level: int
+    charging: bool | None = None
+    external_power: bool | None = None
+
+
 @dataclass(frozen=True)
 class OnOffStatus:
     present: bool
@@ -347,3 +367,30 @@ def parse_attention_status(params: bytes) -> int:
     if len(params) != 1:
         raise _bad_length("Health Attention Status", params)
     return params[0]
+
+
+def parse_aidot_battery_status(params: bytes) -> BatteryStatus | None:
+    """Parse an AiDot vendor status payload for battery property 0x1000; None for other properties.
+
+    Wire format after the 3-byte opcode (0xF21102):
+    ``[tid, prop_lo, prop_hi, status, type, data_len, level, (flags)]``.
+    """
+    if len(params) < 7:
+        return None
+    if int.from_bytes(params[1:3], "little") != AIDOT_PROP_BATTERY:
+        return None
+    if params[3] != 0:
+        return None
+    data_len = params[5]
+    if data_len < 1 or len(params) < 6 + data_len:
+        return None
+    level = params[6]
+    if level > BATTERY_MAX:
+        return None
+    charging: bool | None = None
+    external_power: bool | None = None
+    if data_len >= 2:
+        flags = params[7]
+        charging = bool(flags & 0x01)
+        external_power = bool(flags & 0x02)
+    return BatteryStatus(level=level, charging=charging, external_power=external_power)

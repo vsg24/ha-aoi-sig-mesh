@@ -12,12 +12,14 @@ from dataclasses import dataclass
 from .config import OP_NODE_RESET_STATUS, config_node_reset
 from .errors import MalformedPDUError, MeshError, MeshTimeout
 from .models import (
+    OP_AIDOT_VENDOR_STATUS,
     OP_CTL_STATUS,
     OP_CTL_TEMP_STATUS,
     OP_HEALTH_ATTENTION_STATUS,
     OP_HSL_STATUS,
     OP_LIGHTNESS_STATUS,
     OP_ONOFF_STATUS,
+    aidot_battery_get,
     ctl_get,
     ctl_set,
     ctl_temperature_set,
@@ -28,6 +30,7 @@ from .models import (
     lightness_set,
     onoff_get,
     onoff_set,
+    parse_aidot_battery_status,
     parse_ctl_status,
     parse_ctl_temperature_status,
     parse_hsl_status,
@@ -62,6 +65,9 @@ class NodeState:
     kelvin: int | None = None
     hue: int | None = None
     saturation: int | None = None
+    battery: int | None = None  # 0..100 percent for battery/solar nodes
+    charging: bool | None = None
+    external_power: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -146,6 +152,13 @@ def apply_status(
             state.hue = _level(hsl.present_hue, hsl.target_hue)
             state.saturation = _level(hsl.present_saturation, hsl.target_saturation)
             return StatusUpdate(hsl.remaining_ms)
+        if message.opcode == OP_AIDOT_VENDOR_STATUS:
+            battery = parse_aidot_battery_status(message.params)
+            if battery is not None:
+                state.battery = battery.level
+                state.charging = battery.charging
+                state.external_power = battery.external_power
+                return StatusUpdate(None)
     except MalformedPDUError:
         return None
     return None
@@ -308,6 +321,14 @@ class NodeCommands:
             answered += 1
         if answered == 0 and last_error is not None:
             raise last_error
+        if Quirk.AIDOT_BATTERY in self._quirks:
+            with contextlib.suppress(MeshTimeout):
+                await self._link.request(
+                    self._node.unicast,
+                    aidot_battery_get(self._tids.next(self._node.unicast)),
+                    OP_AIDOT_VENDOR_STATUS,
+                    attempts=1,
+                )
         return answered
 
     async def reset_node(self) -> None:

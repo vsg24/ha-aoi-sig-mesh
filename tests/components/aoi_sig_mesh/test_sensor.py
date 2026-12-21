@@ -157,3 +157,45 @@ async def test_connected_via_a_foreign_proxy_shows_its_name_else_its_mac(
     assert state.state == shown
     assert state.attributes["address"] == FOREIGN
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_battery_sensor_is_created_for_aidot_sl5c_and_updates(
+    hass: HomeAssistant,
+    sim: SimMesh,
+    radio: SimRadio,
+) -> None:
+    from custom_components.aoi_sig_mesh.mesh.models import OP_AIDOT_VENDOR_STATUS
+    from custom_components.aoi_sig_mesh.mesh.proxy import AccessMessage
+
+    lamp = sim.add_node("hsl", unicast=0x00B0)
+    radio.advertise()
+    data = {**node_data(lamp), "cid": 0x0504, "pid": 0x6212}
+    entry = make_entry(("Spotlight", data))
+    coordinator = await setup_entry(hass, entry)
+    await until(lambda: coordinator.connected)
+    await hass.async_block_till_done()
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{NETWORK_ID}_00b0_battery"
+    )
+    assert entity_id is not None
+    assert hass.states.get(entity_id).state == "unknown"
+
+    coordinator._on_message(
+        AccessMessage(
+            src=0x00B0,
+            dst=0x0001,
+            opcode=OP_AIDOT_VENDOR_STATUS,
+            params=bytes.fromhex("0100100001024b01"),  # 75%, charging=True, external=False
+            dev_key=False,
+        )
+    )
+    await hass.async_block_till_done()
+
+    state = hass.states.get(entity_id)
+    assert state.state == "75"
+    assert state.attributes["device_class"] == "battery"
+    assert state.attributes["unit_of_measurement"] == "%"
+    assert state.attributes["charging"] is True
+    assert state.attributes["external_power"] is False
+    await hass.config_entries.async_unload(entry.entry_id)

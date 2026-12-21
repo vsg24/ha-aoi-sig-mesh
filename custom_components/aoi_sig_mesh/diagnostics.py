@@ -52,6 +52,9 @@ async def async_get_config_entry_diagnostics(
                     "kelvin": record.state.kelvin,
                     "hue": record.state.hue,
                     "saturation": record.state.saturation,
+                    "battery": record.state.battery,
+                    "charging": record.state.charging,
+                    "external_power": record.state.external_power,
                 },
             }
             for record in coordinator.nodes.values()

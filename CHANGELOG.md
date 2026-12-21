@@ -11,6 +11,10 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.1.5
+
+- Add a Battery sensor (percentage, plus charging and external power attributes) for Linkind / AiDot SL5C solar spotlights (`CID 0x0504`, `PID 0x6212`), polled via the AiDot vendor battery property (`0xF11102` / `0xF21102`, property `0x1000`).
+
 ## 0.1.4
 
 - Hand off dual-service (`0x1827` + `0x1828`) BLE Mesh devices directly to `0x1828` on the same connection right after PB-GATT `PROV_COMPLETE`, sending Proxy Filter and `Config AppKey Add` before disconnecting so Linkind / AiDot SL5C lights commit provisioning instead of timing out and resetting.

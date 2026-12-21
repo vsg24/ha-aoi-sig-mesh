@@ -46,6 +46,7 @@ from .mesh.configure import ConfigureError, configure_node
 from .mesh.connection import ConnectionManager, MeshRadio, ProxyCandidate
 from .mesh.control import NodeCommands, NodeState, TidCounter, apply_status, status_is_for
 from .mesh.errors import LinkClosedError, MeshError, MeshTimeout, NoMeshLink, SeqNotSaved
+from .mesh.models import OP_AIDOT_VENDOR_STATUS
 from .mesh.network import BeaconOutcome, MeshNetwork
 from .mesh.node import ROLE_HEALTH, ROLE_HSL, ROLE_LIGHTNESS, ROLE_ONOFF, MeshNode
 from .mesh.pdu import SecureBeacon
@@ -307,7 +308,13 @@ class MeshCoordinator:
                 continue
             node = read_node(subentry.data)
             nodes[subentry_id] = (
-                (node_role(subentry.data, node), *capabilities(node)) if node is not None else ()
+                (
+                    node_role(subentry.data, node),
+                    *capabilities(node),
+                    Quirk.AIDOT_BATTERY in quirks_for(node.cid, node.pid),
+                )
+                if node is not None
+                else ()
             )
         return dict(entry.options), nodes
 
@@ -668,9 +675,12 @@ class MeshCoordinator:
         if record is None:
             return
         if is_vendor_opcode(message.opcode):
-            if Quirk.IGNORE_VENDOR_OPCODES not in record.quirks:
-                _LOGGER.debug("Vendor opcode 0x%06X from %s", message.opcode, record.title)
-            return
+            if Quirk.AIDOT_BATTERY in record.quirks and message.opcode == OP_AIDOT_VENDOR_STATUS:
+                _LOGGER.debug("AiDot vendor status from %s: %s", record.title, message.params.hex())
+            else:
+                if Quirk.IGNORE_VENDOR_OPCODES not in record.quirks:
+                    _LOGGER.debug("Vendor opcode 0x%06X from %s", message.opcode, record.title)
+                return
         record.last_seen = dt_util.utcnow()
         record.failures = 0
         record.available = True

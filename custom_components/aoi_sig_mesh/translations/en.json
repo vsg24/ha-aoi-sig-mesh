@@ -245,6 +245,17 @@
       },
       "last_seen": {
         "name": "Last seen"
+      },
+      "battery": {
+        "name": "Battery",
+        "state_attributes": {
+          "charging": {
+            "name": "Charging"
+          },
+          "external_power": {
+            "name": "External power"
+          }
+        }
       }
     }
   },

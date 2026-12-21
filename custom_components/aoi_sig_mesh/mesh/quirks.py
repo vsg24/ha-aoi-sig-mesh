@@ -11,6 +11,7 @@ class Quirk(enum.Flag):
     ON_BEFORE_SET = enum.auto()  # a Lightness/CTL/HSL Set while off is ignored: send OnOff ON first
     IGNORE_VENDOR_OPCODES = enum.auto()  # drop vendor messages (Tuya time requests) quietly
     BLINK_FOR_IDENTIFY = enum.auto()  # blink via OnOff directly instead of Health Attention
+    AIDOT_BATTERY = enum.auto()  # query battery level via AiDot vendor property 0x1000
 
 
 CID_TUYA = 0x07D0
@@ -31,7 +32,7 @@ AIDOT_QUIRKS = (
 QUIRKS: dict[tuple[int, int | None], Quirk] = {
     (CID_TUYA, None): Quirk.OFF_VIA_ONOFF | Quirk.ON_BEFORE_SET | Quirk.IGNORE_VENDOR_OPCODES,
     (CID_AIDOT, None): AIDOT_QUIRKS,
-    AIDOT_SOLAR_SPOTLIGHTS_SL5C: AIDOT_QUIRKS,
+    AIDOT_SOLAR_SPOTLIGHTS_SL5C: AIDOT_QUIRKS | Quirk.AIDOT_BATTERY,
 }
 
 VENDOR_OPCODE_MIN = 0xC00000

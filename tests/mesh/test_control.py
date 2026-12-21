@@ -556,3 +556,32 @@ def test_apply_status_onoff_authoritative_prevents_false_on():
     )
     apply_status(state, msg(OP_LIGHTNESS_STATUS, "0080"), onoff_authoritative=False)
     assert state.on is True
+
+
+def test_aidot_battery_codec_and_apply_status():
+    from mesh.models import (
+        OP_AIDOT_VENDOR_STATUS,
+        aidot_battery_get,
+        parse_aidot_battery_status,
+    )
+
+    assert aidot_battery_get(0x2A) == bytes.fromhex("f111022a0010")
+
+    # 85% battery, charging=True (bit 0), external_power=False (bit 1)
+    parsed = parse_aidot_battery_status(bytes.fromhex("2a00100001025501"))
+    assert parsed is not None
+    assert (parsed.level, parsed.charging, parsed.external_power) == (85, True, False)
+
+    # 1-byte battery payload without flags
+    parsed1 = parse_aidot_battery_status(bytes.fromhex("2a001000010140"))
+    assert parsed1 is not None
+    assert (parsed1.level, parsed1.charging, parsed1.external_power) == (64, None, None)
+
+    # Unrelated property ID or non-zero status is ignored
+    assert parse_aidot_battery_status(bytes.fromhex("2a010100010140")) is None
+    assert parse_aidot_battery_status(bytes.fromhex("2a001001010140")) is None
+
+    state = NodeState()
+    update = apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "2a00100001025503"))
+    assert update is not None
+    assert (state.battery, state.charging, state.external_power) == (85, True, True)
