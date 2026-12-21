@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import Callable
+from typing import Any
 
 import bleak_retry_connector
 from bleak_retry_connector import establish_connection
@@ -18,7 +20,7 @@ from .mesh.errors import MeshError
 from .mesh.provisioner import UnprovisionedDevice, parse_provisioning_service_data
 from .mesh.quirks import CID_AIDOT
 
-CONNECT_ATTEMPTS = 3
+CONNECT_ATTEMPTS = 2
 AIDOT_ADV_MANUFACTURER_ID = 0x2304  # PHYPLUS / AiDot unprovisioned BLE Mesh advert company ID
 
 
@@ -47,6 +49,41 @@ class HaBluetoothRadio:
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
+        self._avoid_sources: dict[str, float] = {}
+        self.last_connect_source: str | None = None
+        self.last_connect_source_name: str | None = None
+
+    def avoid_source(self, source: str, seconds: float) -> None:
+        """Temporarily prefer other Bluetooth scanners over ``source`` when connecting."""
+        self._avoid_sources[source] = time.monotonic() + seconds
+
+    def _active_avoid_sources(self) -> set[str]:
+        now = time.monotonic()
+        self._avoid_sources = {src: exp for src, exp in self._avoid_sources.items() if exp > now}
+        return set(self._avoid_sources)
+
+    def _ble_device(self, address: str) -> tuple[Any, str | None]:
+        avoid = self._active_avoid_sources()
+        if avoid:
+            scanner_devices_fn = getattr(bluetooth, "async_scanner_devices_by_address", None)
+            if callable(scanner_devices_fn):
+                with contextlib.suppress(Exception):
+                    devices = scanner_devices_fn(self._hass, address, connectable=True)
+                    healthy = [
+                        sd
+                        for sd in devices
+                        if getattr(getattr(sd, "scanner", None), "source", None) not in avoid
+                    ]
+                    if healthy:
+                        chosen = healthy[0]
+                        src = getattr(getattr(chosen, "scanner", None), "source", None)
+                        return chosen.ble_device, src
+        device = bluetooth.async_ble_device_from_address(self._hass, address, connectable=True)
+        src = None
+        details = getattr(device, "details", None)
+        if isinstance(details, dict):
+            src = details.get("source")
+        return device, src
 
     def _scanner_name(self, source: str | None) -> str | None:
         if not source:
@@ -146,9 +183,20 @@ class HaBluetoothRadio:
         *,
         use_services_cache: bool = True,
     ) -> BleakGattTransport:
-        device = bluetooth.async_ble_device_from_address(self._hass, address, connectable=True)
+        device, source = self._ble_device(address)
         if device is None:
             raise MeshError(f"{address} is not in range of any connectable Bluetooth adapter")
+        self.last_connect_source = source
+        self.last_connect_source_name = self._scanner_name(source)
+
+        def _next_device() -> Any:
+            nxt, nxt_src = self._ble_device(address)
+            if nxt is not None:
+                self.last_connect_source = nxt_src
+                self.last_connect_source_name = self._scanner_name(nxt_src)
+                return nxt
+            return device
+
         client = await establish_connection(
             # Looked up now: HA's bluetooth manager swaps this attribute for its own wrapper.
             bleak_retry_connector.BleakClientWithServiceCache,
@@ -157,10 +205,7 @@ class HaBluetoothRadio:
             disconnected_callback=transport.handle_disconnect,
             max_attempts=CONNECT_ATTEMPTS,
             use_services_cache=use_services_cache,
-            ble_device_callback=lambda: (
-                bluetooth.async_ble_device_from_address(self._hass, address, connectable=True)
-                or device
-            ),
+            ble_device_callback=_next_device,
         )
         try:
             await transport.async_attach(client)

@@ -11,7 +11,7 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Protocol
 
@@ -28,8 +28,9 @@ BACKOFF_MAX = 60.0
 # A tried proxy's adverts wake the loop at most this often, so one that advertises but cannot
 # be connected still backs off. The first wake after a failure is immediate.
 ADVERT_WAKE_MIN = 15.0
-CONNECT_TIMEOUT = 60.0
+CONNECT_TIMEOUT = 20.0
 CLOSE_TIMEOUT = 5.0
+DEAD_SOURCE_COOLDOWN = 60.0  # seconds to deprioritize a scanner whose link went unresponsive
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,7 @@ class ConnectionManager:
         self._demand = asyncio.Event()
         self._tried: set[str] = set()
         self._last_source: str | None = None
+        self._dead_sources: dict[str, float] = {}
         self._failed_at: float | None = None  # time.monotonic() the last round failed
         self._advert_woke_at = -math.inf  # time.monotonic() a tried proxy's advert last woke us
         self._skip_delay = False
@@ -169,7 +171,16 @@ class ConnectionManager:
                 seen = self._radio.last_seen(address)
                 if seen is not None:
                     found.append(seen)
-        found.sort(key=lambda c: -999 if c.rssi is None else c.rssi, reverse=True)
+        now = time.monotonic()
+        self._dead_sources = {src: exp for src, exp in self._dead_sources.items() if exp > now}
+        dead = self._dead_sources
+        found.sort(
+            key=lambda c: (
+                0 if (c.source is not None and c.source in dead) else 1,
+                -999 if c.rssi is None else c.rssi,
+            ),
+            reverse=True,
+        )
         return found
 
     def touch(self) -> None:
@@ -194,8 +205,13 @@ class ConnectionManager:
             raise MeshTimeout("no mesh proxy connection") from err
         return link
 
-    def reconnect(self) -> None:
+    def reconnect(self, *, dead_source: str | None = None) -> None:
         """Drop the current link (if any) and try again right away."""
+        if dead_source is not None:
+            self._dead_sources[dead_source] = time.monotonic() + DEAD_SOURCE_COOLDOWN
+            avoid = getattr(self._radio, "avoid_source", None)
+            if callable(avoid):
+                avoid(dead_source, DEAD_SOURCE_COOLDOWN)
         self._skip_delay = True
         if self._connecting:
             self._reconnect_pending = True  # the link being set up is dropped once it is up
@@ -238,6 +254,14 @@ class ConnectionManager:
             for candidate in candidates:
                 link = await self._try(candidate)
                 if link is not None:
+                    actual_source = getattr(self._radio, "last_connect_source", None)
+                    actual_name = getattr(self._radio, "last_connect_source_name", None)
+                    if actual_source is not None and actual_source != candidate.source:
+                        candidate = replace(
+                            candidate,
+                            source=actual_source,
+                            source_name=actual_name,
+                        )
                     break
         finally:
             self._connecting = False
@@ -308,6 +332,8 @@ class ConnectionManager:
     async def _serve(self, link: ProxyLink, candidate: ProxyCandidate) -> None:
         self._link, self._proxy = link, candidate
         self._last_source = candidate.source
+        if candidate.source is not None:
+            self._dead_sources.pop(candidate.source, None)
         self.touch()
         self._connected.set()
         if self._reconnect_pending:

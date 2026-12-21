@@ -409,3 +409,35 @@ async def test_graceful_roam_upgrades_to_stronger_proxy_when_idle(
     coordinator._roam_tick(dt_util.utcnow())
     assert len(radio.connects) == connects_after_roam
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_dead_proxy_link_fails_over_to_healthy_scanner_without_unavailable(
+    hass: HomeAssistant,
+    sim: SimMesh,
+    radio: SimRadio,
+) -> None:
+    """Two unanswered timeouts on a half-open proxy link trigger immediate failover to hci0."""
+    lamp1 = sim.add_node("hsl", unicast=0x00B0)
+    lamp2 = sim.add_node("hsl", unicast=0x00C0)
+    mac2 = "DC:23:50:00:00:20"
+    radio.advertise(BULB_MAC, rssi=-45, source="AA:AA:AA:AA:AA:02", source_name="c5-proxy")
+    radio.advertise(mac2, rssi=-80, source="AA:AA:AA:AA:AA:01", source_name="hci0")
+    entry = make_entry(
+        ("Yard 1", node_data(lamp1, mac=BULB_MAC)),
+        ("Yard 2", node_data(lamp2, mac=mac2)),
+    )
+    coordinator = await setup_entry(hass, entry)
+    await until(lambda: coordinator.connected and coordinator.proxy_source == "AA:AA:AA:AA:AA:02")
+    await until(lambda: coordinator._refreshing == 0 and not coordinator._pass_lock.locked())
+
+    rec1, rec2 = list(coordinator.nodes.values())
+    # Simulate two timeouts with zero replies while c5-proxy's TCP socket is still half-open.
+    coordinator._failed(rec1)
+    coordinator._failed(rec2)
+
+    # Dead scanner AA:...:02 is deprioritized, so failover connects to mac2 via hci0 immediately.
+    await until(lambda: coordinator.connected and coordinator.proxy_source == "AA:AA:AA:AA:AA:01")
+    assert rec1.available is True
+    assert rec2.available is True
+    assert hass.states.get(VIA).attributes["adapter"] == "hci0"
+    await hass.config_entries.async_unload(entry.entry_id)

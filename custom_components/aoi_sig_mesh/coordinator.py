@@ -81,6 +81,7 @@ CONFIGURE_RETRY_MAX = 60.0
 LINK_DOWN_GRACE = 30.0  # seconds without a link before nodes go unavailable
 NO_PROXY_ISSUE_AFTER = 600.0  # seconds without a link before the repair issue
 FAILURES_UNAVAILABLE = 3  # unanswered requests in a row
+LINK_DEAD_TIMEOUTS = 2  # unanswered timeouts with zero replies before failing over the link
 REFRESH_STAGGER = 0.3  # seconds between nodes when reading every node's state
 COMMAND_CONNECT_TIMEOUT = 15.0
 SAVE_WAIT = 10.0  # seconds a command waits for its seq block's save before giving up
@@ -312,6 +313,8 @@ class MeshCoordinator:
         self._last_command_at: float = 0.0
         self._roam_since: float | None = None
         self._last_roam_at: float = -float("inf")
+        self._link_timeouts: int = 0
+        self._link_timeout_nodes: set[str] = set()
         self.pending_iv_jump: SecureBeacon | None = None  # a TOO_FAR beacon awaiting the user
 
     # lookups
@@ -549,6 +552,8 @@ class MeshCoordinator:
         self.proxy_source = proxy.source
         self.proxy_source_name = proxy.source_name
         self._roam_since = None
+        self._link_timeouts = 0
+        self._link_timeout_nodes.clear()
         self.rssi, self.rssi_seen = proxy.rssi, proxy.seen
         self._update_rssi()
         self._notify(None)
@@ -607,6 +612,8 @@ class MeshCoordinator:
         # proxy's first beacon arrives while the link is still starting (before that runs).
         self._heard = False
         self._roam_since = None
+        self._link_timeouts = 0
+        self._link_timeout_nodes.clear()
         self._cancel_configure_retry()
         self._notify(None)
         if not self._stopping:
@@ -688,7 +695,9 @@ class MeshCoordinator:
 
     @callback
     def _on_heard(self) -> None:
-        """Something decrypted: the keys are right."""
+        """Something decrypted: the keys are right and the active proxy link is alive."""
+        self._link_timeouts = 0
+        self._link_timeout_nodes.clear()
         if not self._heard:
             self._heard = True
             ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_KEYS_REJECTED}_{self.entry.entry_id}")
@@ -927,6 +936,30 @@ class MeshCoordinator:
 
     @callback
     def _failed(self, record: NodeRecord) -> None:
+        if self.connected and not self._stopping:
+            self._link_timeouts += 1
+            self._link_timeout_nodes.add(record.subentry_id)
+            dead_link = len(self._link_timeout_nodes) >= LINK_DEAD_TIMEOUTS or (
+                self.proxy_source is not None and self._link_timeouts >= LINK_DEAD_TIMEOUTS
+            )
+            if dead_link:
+                dead_source = self.proxy_source
+                for subentry_id in self._link_timeout_nodes:
+                    if (
+                        (node_rec := self.nodes.get(subentry_id)) is not None
+                        and node_rec.available
+                        and node_rec.failures > 0
+                    ):
+                        node_rec.failures -= 1
+                self._link_timeouts = 0
+                self._link_timeout_nodes.clear()
+                _LOGGER.info(
+                    "%s: active proxy link via %s is unresponsive; failing over",
+                    self.entry.title,
+                    self.proxy_source_name or dead_source or self.proxy_address,
+                )
+                self.manager.reconnect(dead_source=dead_source)
+                return
         record.failures += 1
         if record.failures >= FAILURES_UNAVAILABLE and record.available:
             _LOGGER.info("%s: %d requests unanswered; unavailable", record.title, record.failures)

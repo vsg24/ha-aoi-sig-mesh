@@ -260,3 +260,30 @@ async def test_unprovisioned_detects_aidot_manufacturer_cid_hint(hass: HomeAssis
         (device,) = HaBluetoothRadio(hass).unprovisioned()
 
     assert device.cid_hint == 0x0504
+
+
+async def test_avoid_source_prefers_healthy_scanner_over_dead_proxy(hass: HomeAssistant) -> None:
+    dead_dev = SimpleNamespace(details={"source": "AA:AA:AA:AA:AA:02"})
+    healthy_dev = SimpleNamespace(details={"source": "AA:AA:AA:AA:AA:01"})
+    scanner_devices = [
+        SimpleNamespace(scanner=SimpleNamespace(source="AA:AA:AA:AA:AA:02"), ble_device=dead_dev),
+        SimpleNamespace(
+            scanner=SimpleNamespace(source="AA:AA:AA:AA:AA:01"), ble_device=healthy_dev
+        ),
+    ]
+    radio = HaBluetoothRadio(hass)
+    radio.avoid_source("AA:AA:AA:AA:AA:02", 60.0)
+    client = tuya_bulb()
+    with (
+        patch(f"{BT}.async_scanner_devices_by_address", return_value=scanner_devices),
+        patch(f"{BT}.async_scanner_by_source", return_value=SimpleNamespace(name="hci0")),
+        patch(
+            "custom_components.aoi_sig_mesh.radio.establish_connection",
+            AsyncMock(return_value=client),
+        ) as establish,
+    ):
+        await radio.connect("DC:23:50:00:00:19")
+
+    assert establish.call_args.args[1] is healthy_dev
+    assert radio.last_connect_source == "AA:AA:AA:AA:AA:01"
+    assert radio.last_connect_source_name == "hci0"

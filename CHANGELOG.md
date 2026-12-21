@@ -11,6 +11,11 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.2.3
+
+- Detect unresponsive/half-open Bluetooth proxy links quickly (2 consecutive unanswered mesh timeouts with zero replies) and immediately fail over without waiting for ESPHome's TCP keepalive timeout or marking all nodes unavailable.
+- Temporarily avoid the unresponsive Bluetooth scanner for 60s on failover (preferring healthy scanners such as local `hci0` via `async_scanner_devices_by_address`), and tighten per-candidate connect timeout (`20s`) and attempts (`2`) so fallback stays well within the 30s availability grace window.
+
 ## 0.2.2
 
 - Add graceful Bluetooth proxy auto-roaming and fast fallback: track the active Bluetooth adapter/scanner (`adapter` attribute on **Connected via**), keep `Signal strength` scoped to the active scanner, gracefully hand off when idle if a clearly stronger proxy/adapter (`>= +12 dB`, current `< -52 dBm`) is sustained for 30s (with 10-minute anti-flapping cooldown), and wake immediately on alternate-scanner adverts after a drop.
