@@ -476,3 +476,47 @@ def test_coordinator_uses_cached_hs_only_when_preservation_is_requested() -> Non
     assert calls[1]["kelvin"] == 4000
     assert calls[1]["hue"] is None
     assert calls[1]["saturation"] is None
+
+
+def test_aidot_hsv_to_hsl_and_separate_brightness() -> None:
+    from custom_components.aoi_sig_mesh.light import aidot_hsl_to_hs, hs_to_aidot_hsl
+    from custom_components.aoi_sig_mesh.mesh.quirks import Quirk
+
+    # Pure red (0 deg, 100% sat) -> HSL (L=50%, H=0, S=100%)
+    l_u16, h_u16, s_u16 = hs_to_aidot_hsl(0.0, 100.0)
+    assert (l_u16, h_u16, s_u16) == (32768, 0, 65535)
+    h_back, s_back = aidot_hsl_to_hs(l_u16, h_u16, s_u16)
+    assert abs(h_back - 0.0) < 0.1 and abs(s_back - 100.0) < 0.1
+
+    # Pastel pink (0 deg, 40% sat) -> HSL (L=80%, H=0, S=100%)
+    l_u16, h_u16, s_u16 = hs_to_aidot_hsl(0.0, 40.0)
+    assert (l_u16, h_u16, s_u16) == (52428, 0, 65535)
+    h_back, s_back = aidot_hsl_to_hs(l_u16, h_u16, s_u16)
+    assert abs(h_back - 0.0) < 0.1 and abs(s_back - 40.0) < 0.1
+
+    # Pure white (0 deg, 0% sat) -> HSL (L=100%, H=0, S=0%)
+    l_u16, h_u16, s_u16 = hs_to_aidot_hsl(0.0, 0.0)
+    assert (l_u16, h_u16, s_u16) == (65535, 0, 0)
+    _, s_back = aidot_hsl_to_hs(l_u16, h_u16, s_u16)
+    assert abs(s_back - 0.0) < 0.1
+
+    # Changing brightness on AiDot sends Light Lightness only (no HSL overwrite)
+    light, coordinator = color_light(ColorMode.HS)
+    light.record.quirks = Quirk.SEPARATE_HSL_BRIGHTNESS
+    light.record.state.lightness = 65535
+    light.record.state.hsl_lightness = 52428
+    light._attr_supported_color_modes = {ColorMode.HS, ColorMode.COLOR_TEMP}
+
+    asyncio.run(light.async_turn_on(**{ATTR_BRIGHTNESS: 64}))
+    assert coordinator.calls[0]["lightness"] == 64 * 257
+    assert coordinator.calls[0]["hsl_lightness"] is None
+    assert coordinator.calls[0]["hue"] is None
+    assert coordinator.calls[0]["saturation"] is None
+    assert coordinator.calls[0]["preserve_hsl_color"] is False
+
+    # Changing HS color sends full-brightness HSL without touching Light Lightness
+    asyncio.run(light.async_turn_on(hs_color=(200.0, 30.0)))
+    assert coordinator.calls[1]["lightness"] is None
+    assert coordinator.calls[1]["hsl_lightness"] == round(0.85 * 65535)
+    assert coordinator.calls[1]["saturation"] == 65535
+    assert light.brightness == 255

@@ -74,6 +74,7 @@ class NodeState:
     kelvin: int | None = None
     hue: int | None = None
     saturation: int | None = None
+    hsl_lightness: int | None = None  # HSL lightness (0x8000..0xFFFF for full-brightness color)
     battery: int | None = None  # 0..100 percent for battery/solar nodes
     charging: bool | None = None
     external_power: bool | None = None
@@ -123,7 +124,11 @@ def status_is_for(node: MeshNode, message: AccessMessage) -> bool:
 
 
 def apply_status(
-    state: NodeState, message: AccessMessage, *, onoff_authoritative: bool = False
+    state: NodeState,
+    message: AccessMessage,
+    *,
+    onoff_authoritative: bool = False,
+    separate_hsl_brightness: bool = False,
 ) -> StatusUpdate | None:
     """Fold one status message into ``state``. Returns None for anything that is not a status.
 
@@ -157,11 +162,14 @@ def apply_status(
             return StatusUpdate(temp.remaining_ms)
         if message.opcode == OP_HSL_STATUS:
             hsl = parse_hsl_status(message.params)
-            _apply_lightness(
-                state,
-                _level(hsl.present_lightness, hsl.target_lightness),
-                update_power=not onoff_authoritative,
-            )
+            hsl_lightness = _level(hsl.present_lightness, hsl.target_lightness)
+            state.hsl_lightness = hsl_lightness
+            if not separate_hsl_brightness:
+                _apply_lightness(
+                    state,
+                    hsl_lightness,
+                    update_power=not onoff_authoritative,
+                )
             state.hue = _level(hsl.present_hue, hsl.target_hue)
             state.saturation = _level(hsl.present_saturation, hsl.target_saturation)
             return StatusUpdate(hsl.remaining_ms)
@@ -254,6 +262,7 @@ class NodeCommands:
         *,
         currently_on: bool,
         lightness: int | None = None,
+        hsl_lightness: int | None = None,
         kelvin: int | None = None,
         hue: int | None = None,
         saturation: int | None = None,
@@ -265,7 +274,7 @@ class NodeCommands:
         if kelvin is not None and not self._node.is_tunable:
             kelvin = None
         if hue is not None and ROLE_HSL not in models:
-            hue = saturation = None
+            hue = saturation = hsl_lightness = None
         if lightness is None and kelvin is None and hue is None:
             await self._onoff(True, transition_ms)
             return
@@ -283,14 +292,31 @@ class NodeCommands:
         if hue is not None and saturation is not None:
             address = models[ROLE_HSL]
             tid = self._tids.next(address)
-            access = hsl_set(
-                0x7FFF if lightness is None else lightness,
-                hue,
-                saturation,
-                tid,
-                transition_ms=transition_ms,
-            )
-            await self._link.request(address, access, OP_HSL_STATUS)
+            if Quirk.SEPARATE_HSL_BRIGHTNESS in self._quirks:
+                color_lightness = 0x8000 if hsl_lightness is None else hsl_lightness
+                access = hsl_set(
+                    color_lightness,
+                    hue,
+                    saturation,
+                    tid,
+                    transition_ms=transition_ms,
+                )
+                await self._link.request(address, access, OP_HSL_STATUS)
+                if lightness is not None and ROLE_LIGHTNESS in models:
+                    dim_addr = models[ROLE_LIGHTNESS]
+                    dim_access = lightness_set(
+                        lightness, self._tids.next(dim_addr), transition_ms=transition_ms
+                    )
+                    await self._link.request(dim_addr, dim_access, OP_LIGHTNESS_STATUS)
+            else:
+                access = hsl_set(
+                    0x7FFF if lightness is None else lightness,
+                    hue,
+                    saturation,
+                    tid,
+                    transition_ms=transition_ms,
+                )
+                await self._link.request(address, access, OP_HSL_STATUS)
         elif lightness is not None and kelvin is not None:
             address = models[ROLE_CTL]
             tid = self._tids.next(address)
@@ -333,6 +359,12 @@ class NodeCommands:
         ]
         if ROLE_CTL in models:
             gets.append((models[ROLE_CTL], ctl_get(), OP_CTL_STATUS))
+        if (
+            Quirk.SEPARATE_HSL_BRIGHTNESS in self._quirks
+            and ROLE_LIGHTNESS in models
+            and ROLE_CTL in models
+        ):
+            gets.append((models[ROLE_LIGHTNESS], lightness_get(), OP_LIGHTNESS_STATUS))
         if ROLE_HSL in models:
             gets.append((models[ROLE_HSL], hsl_get(), OP_HSL_STATUS))
         elif ROLE_CTL not in models and ROLE_LIGHTNESS in models:

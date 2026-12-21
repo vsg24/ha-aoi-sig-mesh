@@ -49,6 +49,7 @@ async def async_get_config_entry_diagnostics(
                 "state": {
                     "on": record.state.on,
                     "lightness": record.state.lightness,
+                    "hsl_lightness": record.state.hsl_lightness,
                     "kelvin": record.state.kelvin,
                     "hue": record.state.hue,
                     "saturation": record.state.saturation,

@@ -506,10 +506,19 @@ def test_aidot_sl5c_turns_on_before_hsl_and_blinks_for_identify():
         node = node_for(lamp)
         quirks = quirks_for(*AIDOT_SOLAR_SPOTLIGHTS_SL5C)
         commands = NodeCommands(link, node, quirks, TidCounter())
-        await commands.turn_on(currently_on=False, lightness=0x7FFF, hue=21845, saturation=0xFFFF)
+        await commands.turn_on(
+            currently_on=False, hsl_lightness=0x8000, hue=21845, saturation=0xFFFF
+        )
         assert sets(lamp) == [(0x00B0, OP_ONOFF_SET), (0x00B0, OP_HSL_SET)]
-        assert (lamp.on, lamp.lightness, lamp.hue, lamp.saturation) == (True, 0x7FFF, 21845, 0xFFFF)
-        assert (state.on, state.lightness, state.hue) == (True, 0x7FFF, 21845)
+        assert (lamp.on, lamp.lightness, lamp.hue, lamp.saturation) == (True, 0x8000, 21845, 0xFFFF)
+        assert (state.on, state.hsl_lightness, state.hue) == (True, 0x8000, 21845)
+
+        # Brightness-only uses Light Lightness Set independently of HSL color
+        lamp.received.clear()
+        await commands.turn_on(currently_on=True, lightness=0x4000)
+        assert sets(lamp) == [(0x00B0, OP_LIGHTNESS_SET)]
+        assert lamp.lightness == 0x4000
+        assert (lamp.hue, lamp.saturation) == (21845, 0xFFFF)
 
         lamp.received.clear()
         await commands.turn_off()

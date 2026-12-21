@@ -13,6 +13,9 @@ class Quirk(enum.Flag):
     BLINK_FOR_IDENTIFY = enum.auto()  # blink via OnOff directly instead of Health Attention
     AIDOT_BATTERY = enum.auto()  # query battery level via AiDot vendor property 0x1000
     AIDOT_SOLAR = enum.auto()  # solar light sensor, detection mode, and energy-save mode
+    SEPARATE_HSL_BRIGHTNESS = (
+        enum.auto()
+    )  # HSL sets full-brightness color; Lightness sets 0..65535 dimmer
 
 
 CID_TUYA = 0x07D0
@@ -21,6 +24,7 @@ CID_TUYA = 0x07D0
 # - Lightness 0 dims to minimum instead of turning off: Generic OnOff OFF is required.
 # - Lightness/CTL/HSL Set while off is ignored: send Generic OnOff ON first.
 # - Health Attention ACKs without a visible blink: blink via OnOff directly.
+# - Color uses full-brightness RGB->HSL via Light HSL (0x1307); brightness uses Lightness (0x1300).
 CID_AIDOT = 0x0504
 AIDOT_SOLAR_SPOTLIGHTS_SL5C = (CID_AIDOT, 0x6212)
 AIDOT_QUIRKS = (
@@ -28,6 +32,7 @@ AIDOT_QUIRKS = (
     | Quirk.ON_BEFORE_SET
     | Quirk.IGNORE_VENDOR_OPCODES
     | Quirk.BLINK_FOR_IDENTIFY
+    | Quirk.SEPARATE_HSL_BRIGHTNESS
 )
 
 QUIRKS: dict[tuple[int, int | None], Quirk] = {

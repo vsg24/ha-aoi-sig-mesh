@@ -11,6 +11,10 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.1.8
+
+- Fix brightness and color accuracy for Linkind / AiDot (`CID 0x0504`) lights (`Quirk.SEPARATE_HSL_BRIGHTNESS`): convert Home Assistant HSV `(H, S)` into full-brightness SIG Mesh HSL (`L = 0x8000..0xFFFF`, `S = 0xFFFF`) for `Light HSL Set`, and send brightness changes independently via `Light Lightness Set` (`0..65535`) without altering color chromaticity or switching color modes.
+
 ## 0.1.7
 
 - Narrow the SL5C Detection mode select options to the two modes supported by the SL5C solar spotlight firmware (`solar_luminance` / "Luminance (Dusk to Dawn)" and `solar_light` / "Light (Manual)"), while still preserving any other mode if reported by a device.

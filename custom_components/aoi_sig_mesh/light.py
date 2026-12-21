@@ -21,6 +21,7 @@ from .const import ROLE_LIGHT
 from .coordinator import MeshCoordinator, NodeRecord
 from .entity import AoiNodeEntity
 from .mesh.node import ROLE_LIGHTNESS
+from .mesh.quirks import Quirk
 
 LIGHTNESS_MAX = 0xFFFF
 HSL_LIGHTNESS_MAX = 0x7FFF  # In SIG Mesh HSL, 0x8000 (50%) is full color and 0xFFFF is white
@@ -45,6 +46,31 @@ def brightness_to_hsl_lightness(brightness: int) -> int:
 def hsl_lightness_to_brightness(lightness: int) -> int:
     """Map SIG Mesh HSL lightness 1-32767 back into HA brightness 1-255."""
     return max(1, min(255, round(lightness * 255 / HSL_LIGHTNESS_MAX)))
+
+
+def hs_to_aidot_hsl(hue_deg: float, sat_pct: float) -> tuple[int, int, int]:
+    """Convert HA HSV (hue 0-360, sat 0-100, V=1) to full-brightness SIG Mesh HSL (L, H, S).
+
+    Matches the AiDot app's RGB->HSL conversion at full value so color chromaticity is
+    independent of the separate 0..65535 Light Lightness brightness dimmer.
+    """
+    s_hsv = max(0.0, min(100.0, sat_pct)) / 100.0
+    l_hsl = 1.0 - s_hsv / 2.0  # 0.5 (vivid color) .. 1.0 (white)
+    s_hsl = 1.0 if s_hsv > 0.0 else 0.0
+    h_u16 = round((hue_deg % 360.0) * LIGHTNESS_MAX / 360.0) % 65536
+    s_u16 = round(s_hsl * LIGHTNESS_MAX)
+    l_u16 = round(l_hsl * LIGHTNESS_MAX)
+    return l_u16, h_u16, s_u16
+
+
+def aidot_hsl_to_hs(hsl_lightness: int, hue: int, saturation: int) -> tuple[float, float]:
+    """Convert SIG Mesh HSL u16s back to HA HSV (hue 0-360, sat 0-100)."""
+    h_deg = hue * 360.0 / LIGHTNESS_MAX
+    l_hsl = max(0.0, min(1.0, hsl_lightness / LIGHTNESS_MAX))
+    s_hsl = max(0.0, min(1.0, saturation / LIGHTNESS_MAX))
+    v = l_hsl + s_hsl * min(l_hsl, 1.0 - l_hsl)
+    s_hsv = 0.0 if v <= 1e-9 else max(0.0, min(1.0, 2.0 * (1.0 - l_hsl / v)))
+    return h_deg, s_hsv * 100.0
 
 
 def transition_ms(kwargs: dict[str, Any]) -> int | None:
@@ -86,6 +112,10 @@ class AoiLight(AoiNodeEntity, LightEntity):
         self._color_mode = ColorMode.HS if node.is_color else next(iter(modes))
 
     @property
+    def _separate_hsl_brightness(self) -> bool:
+        return Quirk.SEPARATE_HSL_BRIGHTNESS in getattr(self.record, "quirks", Quirk.NONE)
+
+    @property
     def color_mode(self) -> ColorMode:
         return self._color_mode
 
@@ -100,7 +130,7 @@ class AoiLight(AoiNodeEntity, LightEntity):
             or self.record.state.lightness is None
         ):
             return None
-        if self._color_mode == ColorMode.HS:
+        if not self._separate_hsl_brightness and self._color_mode == ColorMode.HS:
             return hsl_lightness_to_brightness(self.record.state.lightness)
         return lightness_to_brightness(self.record.state.lightness)
 
@@ -117,6 +147,13 @@ class AoiLight(AoiNodeEntity, LightEntity):
         hue, saturation = self.record.state.hue, self.record.state.saturation
         if hue is None or saturation is None:
             return None
+        if self._separate_hsl_brightness:
+            hsl_lightness = (
+                self.record.state.hsl_lightness
+                if self.record.state.hsl_lightness is not None
+                else 0x8000
+            )
+            return aidot_hsl_to_hs(hsl_lightness, hue, saturation)
         return hue * 360 / 65535, saturation * 100 / 65535
 
     async def async_turn_on(self, **kwargs: Any) -> None:
@@ -127,7 +164,25 @@ class AoiLight(AoiNodeEntity, LightEntity):
             self._color_mode = ColorMode.COLOR_TEMP
         elif hs_color is not None:
             self._color_mode = ColorMode.HS
-        elif brightness is not None:
+        if self._separate_hsl_brightness:
+            lightness = None if brightness is None else brightness_to_lightness(brightness)
+            hsl_lightness: int | None = None
+            hue: int | None = None
+            saturation: int | None = None
+            if hs_color is not None:
+                hsl_lightness, hue, saturation = hs_to_aidot_hsl(hs_color[0], hs_color[1])
+            await self.coordinator.async_turn_on(
+                self.record.subentry_id,
+                lightness=lightness,
+                hsl_lightness=hsl_lightness,
+                kelvin=kelvin,
+                hue=hue,
+                saturation=saturation,
+                preserve_hsl_color=False,
+                transition_ms=transition_ms(kwargs),
+            )
+            return
+        if brightness is not None and ATTR_COLOR_TEMP_KELVIN not in kwargs and hs_color is None:
             if self._color_mode == ColorMode.HS:
                 hs_color = self.hs_color
             elif self._color_mode == ColorMode.COLOR_TEMP:

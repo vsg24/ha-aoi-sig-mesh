@@ -705,14 +705,25 @@ class MeshCoordinator:
         onoff_authoritative = (
             Quirk.OFF_VIA_ONOFF in record.quirks and ROLE_ONOFF in record.node.models
         )
+        separate_hsl_brightness = Quirk.SEPARATE_HSL_BRIGHTNESS in record.quirks
         # Seen (above) whichever element spoke; the state only from the one owning the model.
         update = (
-            apply_status(record.state, message, onoff_authoritative=onoff_authoritative)
+            apply_status(
+                record.state,
+                message,
+                onoff_authoritative=onoff_authoritative,
+                separate_hsl_brightness=separate_hsl_brightness,
+            )
             if status_is_for(record.node, message)
             else None
         )
         if update is not None:
-            apply_status(record.confirmed, message, onoff_authoritative=onoff_authoritative)
+            apply_status(
+                record.confirmed,
+                message,
+                onoff_authoritative=onoff_authoritative,
+                separate_hsl_brightness=separate_hsl_brightness,
+            )
             record.generation += 1  # a failed command no longer reverts over this
         self._notify(record.subentry_id)
         if update is not None and update.remaining_ms:
@@ -1047,6 +1058,7 @@ class MeshCoordinator:
         subentry_id: str,
         *,
         lightness: int | None = None,
+        hsl_lightness: int | None = None,
         kelvin: int | None = None,
         hue: int | None = None,
         saturation: int | None = None,
@@ -1054,27 +1066,33 @@ class MeshCoordinator:
         transition_ms: int | None = None,
     ) -> None:
         record = self.nodes[subentry_id]
+        separate_hsl = Quirk.SEPARATE_HSL_BRIGHTNESS in getattr(record, "quirks", Quirk.NONE)
         if record.role == ROLE_SWITCH:  # a switch sends Generic OnOff only
-            lightness = kelvin = hue = saturation = None
-        if hue is not None and lightness is None:
-            lightness = min(record.state.lightness, 0x7FFF) if record.state.lightness else 0x7FFF
-        if (
-            lightness is not None
-            and kelvin is None
-            and ROLE_HSL in record.node.models
-            and preserve_hsl_color
-            and hue is None
-        ):
-            if record.state.hue is not None and record.state.saturation is not None:
-                hue = record.state.hue
-                saturation = record.state.saturation
-            elif ROLE_LIGHTNESS not in record.node.models:
-                hue = saturation = 0
+            lightness = hsl_lightness = kelvin = hue = saturation = None
+        if not separate_hsl:
+            if hue is not None and lightness is None:
+                lightness = (
+                    min(record.state.lightness, 0x7FFF) if record.state.lightness else 0x7FFF
+                )
+            if (
+                lightness is not None
+                and kelvin is None
+                and ROLE_HSL in record.node.models
+                and preserve_hsl_color
+                and hue is None
+            ):
+                if record.state.hue is not None and record.state.saturation is not None:
+                    hue = record.state.hue
+                    saturation = record.state.saturation
+                elif ROLE_LIGHTNESS not in record.node.models:
+                    hue = saturation = 0
         before = replace(record.state)
         currently_on = bool(record.confirmed.on)  # a pending command's optimism is no proof
         record.state.on = True
         if lightness is not None:
             record.state.lightness = lightness
+        if hsl_lightness is not None:
+            record.state.hsl_lightness = hsl_lightness
         if kelvin is not None and record.node.is_tunable:
             record.state.kelvin = max(record.node.kelvin_min, min(record.node.kelvin_max, kelvin))
         if hue is not None:
@@ -1082,9 +1100,10 @@ class MeshCoordinator:
             record.state.saturation = saturation
         if ROLE_HSL in record.node.models:
             _LOGGER.debug(
-                "%s: light command lightness=%s kelvin=%s hue=%s saturation=%s",
+                "%s: light command lightness=%s hsl_lightness=%s kelvin=%s hue=%s saturation=%s",
                 record.title,
                 lightness,
+                hsl_lightness,
                 kelvin,
                 hue,
                 saturation,
@@ -1095,6 +1114,7 @@ class MeshCoordinator:
             lambda commands: commands.turn_on(
                 currently_on=currently_on,
                 lightness=lightness,
+                hsl_lightness=hsl_lightness,
                 kelvin=kelvin,
                 hue=hue,
                 saturation=saturation,
