@@ -617,8 +617,8 @@ def test_aidot_solar_codecs_and_apply_status():
     assert aidot_energy_save_set(0x16, True, 80) == bytes.fromhex("f011021603020150")
     assert aidot_energy_save_set(0x17, False, 60) == bytes.fromhex("f01102170302003c")
 
-    assert parse_aidot_illumination_status(bytes.fromhex("11060301")) is True
-    assert parse_aidot_illumination_status(bytes.fromhex("11060300")) is False
+    assert parse_aidot_illumination_status(bytes.fromhex("11060300")) is True
+    assert parse_aidot_illumination_status(bytes.fromhex("11060301")) is False
     assert parse_aidot_illumination_status(bytes.fromhex("11001001")) is None
 
     assert parse_aidot_detection_mode_status(bytes.fromhex("12030304")) == 4
@@ -633,7 +633,7 @@ def test_aidot_solar_codecs_and_apply_status():
     assert parse_aidot_energy_save_status(bytes.fromhex("150302010150")) is None
 
     state = NodeState()
-    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "11060301")) is not None
+    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "11060300")) is not None
     assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "12030304")) is not None
     assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "15030200014b")) is not None
     assert (

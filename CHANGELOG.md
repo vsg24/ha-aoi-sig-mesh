@@ -11,6 +11,11 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.1.9
+
+- Invert the Linkind / AiDot SL5C `Solar light` binary sensor (`0x0306`): firmware reports bit 0 = `1` when dark (dusk triggered) and `0` when ambient light is detected, so `Solar light` now accurately shows "Light detected" in daylight and "No light" in darkness.
+- Reduce the periodic status poll interval from 5 minutes to 1 minute so autonomous Dusk-to-Dawn and physical-button changes show up promptly in Home Assistant on devices that ignore SIG Mesh publication setup.
+
 ## 0.1.8
 
 - Fix brightness and color accuracy for Linkind / AiDot (`CID 0x0504`) lights (`Quirk.SEPARATE_HSL_BRIGHTNESS`): convert Home Assistant HSV `(H, S)` into full-brightness SIG Mesh HSL (`L = 0x8000..0xFFFF`, `S = 0xFFFF`) for `Light HSL Set`, and send brightness changes independently via `Light Lightness Set` (`0..65535`) without altering color chromaticity or switching color modes.

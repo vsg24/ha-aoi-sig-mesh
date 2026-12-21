@@ -412,7 +412,8 @@ class SimNode:
                 payload = header + bytes([0x00, 0x01, 0x02, self.battery, flags])
                 return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
             if prop_id == AIDOT_PROP_ILLUMINATION_STATE:
-                payload = header + bytes([1 if self.solar_light else 0])
+                # SL5C firmware reports 0 when bright (light detected) and 1 when dark (dusk).
+                payload = header + bytes([0 if self.solar_light else 1])
                 return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
             if prop_id == AIDOT_PROP_DETECTION_MODE_NEW:
                 payload = header + bytes([self.detection_mode & 0x7F])

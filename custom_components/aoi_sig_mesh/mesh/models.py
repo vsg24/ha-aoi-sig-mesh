@@ -474,12 +474,15 @@ def parse_aidot_battery_status(params: bytes) -> BatteryStatus | None:
 
 
 def parse_aidot_illumination_status(params: bytes) -> bool | None:
-    """Parse AiDot illumination status (property 0x0306, no status byte): True when bright."""
+    """Parse AiDot illumination status (property 0x0306, no status byte): True when bright.
+
+    SL5C firmware sets bit 0 = 1 when dark (dusk triggered) and 0 when ambient light is detected.
+    """
     if len(params) < 4:
         return None
     if int.from_bytes(params[1:3], "little") != AIDOT_PROP_ILLUMINATION_STATE:
         return None
-    return bool(params[3] & 0x01)
+    return not bool(params[3] & 0x01)
 
 
 def parse_aidot_detection_mode_status(params: bytes) -> int | None:

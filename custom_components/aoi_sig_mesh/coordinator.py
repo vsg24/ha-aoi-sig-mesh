@@ -64,7 +64,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 # Read at call time, so tests can shorten them with monkeypatch.
-POLL_INTERVAL = timedelta(minutes=5)
+POLL_INTERVAL = timedelta(minutes=1)
 RSSI_INTERVAL = timedelta(seconds=60)
 REPLAY_SAVE_INTERVAL = timedelta(seconds=30)  # replay cache changes are saved in batches
 SAVE_RETRY_MIN = 1.0  # seconds; a failed save is retried, doubling up to SAVE_RETRY_MAX
