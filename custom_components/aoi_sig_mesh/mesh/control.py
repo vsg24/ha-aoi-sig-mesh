@@ -20,12 +20,16 @@ from .models import (
     OP_HSL_STATUS,
     OP_LIGHTNESS_STATUS,
     OP_ONOFF_STATUS,
+    AidotEffect,
     aidot_battery_get,
+    aidot_color_mode_get,
+    aidot_custom_effect_set,
     aidot_detection_mode_get,
     aidot_detection_mode_set,
     aidot_energy_save_get,
     aidot_energy_save_set,
     aidot_illumination_get,
+    aidot_version_get,
     ctl_get,
     ctl_set,
     ctl_temperature_set,
@@ -37,9 +41,12 @@ from .models import (
     onoff_get,
     onoff_set,
     parse_aidot_battery_status,
+    parse_aidot_color_mode_status,
+    parse_aidot_custom_effect_status,
     parse_aidot_detection_mode_status,
     parse_aidot_energy_save_status,
     parse_aidot_illumination_status,
+    parse_aidot_version_status,
     parse_ctl_status,
     parse_ctl_temperature_status,
     parse_hsl_status,
@@ -82,6 +89,10 @@ class NodeState:
     detection_mode: int | None = None
     energy_save: bool | None = None
     energy_save_factor: int | None = None
+    firmware_version: str | None = None
+    protocol_version: int | None = None
+    aidot_color_mode: int | None = None
+    effect_slot: int | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +204,20 @@ def apply_status(
                 state.energy_save = energy_save.enabled
                 if energy_save.factor is not None:
                     state.energy_save_factor = energy_save.factor
+                return StatusUpdate(None)
+            version = parse_aidot_version_status(message.params)
+            if version is not None:
+                state.firmware_version = version.version
+                if version.protocol_version is not None:
+                    state.protocol_version = version.protocol_version
+                return StatusUpdate(None)
+            color_mode = parse_aidot_color_mode_status(message.params)
+            if color_mode is not None:
+                state.aidot_color_mode = color_mode
+                return StatusUpdate(None)
+            effect_slot = parse_aidot_custom_effect_status(message.params)
+            if effect_slot is not None:
+                state.effect_slot = None if effect_slot == 0 else effect_slot
                 return StatusUpdate(None)
     except MalformedPDUError:
         return None
@@ -380,28 +405,45 @@ class NodeCommands:
             answered += 1
         if answered == 0 and last_error is not None:
             raise last_error
+        vendor_gets: list[Callable[[int], bytes]] = []
         if Quirk.AIDOT_BATTERY in self._quirks:
+            vendor_gets.append(aidot_battery_get)
+        if Quirk.AIDOT_SOLAR in self._quirks:
+            vendor_gets.extend(
+                (aidot_illumination_get, aidot_detection_mode_get, aidot_energy_save_get)
+            )
+        if Quirk.AIDOT_EFFECTS in self._quirks:
+            vendor_gets.append(aidot_color_mode_get)
+        for build in vendor_gets:
             with contextlib.suppress(MeshTimeout):
                 await self._link.request(
                     self._node.unicast,
-                    aidot_battery_get(self._tids.next(self._node.unicast)),
+                    build(self._tids.next(self._node.unicast)),
                     OP_AIDOT_VENDOR_STATUS,
                     attempts=1,
                 )
-        if Quirk.AIDOT_SOLAR in self._quirks:
-            for build in (
-                aidot_illumination_get,
-                aidot_detection_mode_get,
-                aidot_energy_save_get,
-            ):
-                with contextlib.suppress(MeshTimeout):
-                    await self._link.request(
-                        self._node.unicast,
-                        build(self._tids.next(self._node.unicast)),
-                        OP_AIDOT_VENDOR_STATUS,
-                        attempts=1,
-                    )
         return answered
+
+    async def refresh_version(self) -> None:
+        """Query AiDot firmware/protocol version once (property 0x0000)."""
+        with contextlib.suppress(MeshTimeout):
+            await self._link.request(
+                self._node.unicast,
+                aidot_version_get(self._tids.next(self._node.unicast)),
+                OP_AIDOT_VENDOR_STATUS,
+                attempts=1,
+            )
+
+    async def set_effect(
+        self, effect: AidotEffect, *, currently_on: bool, dimming: int | None = None
+    ) -> None:
+        if not currently_on and (
+            Quirk.ON_BEFORE_SET in self._quirks or Quirk.OFF_VIA_ONOFF in self._quirks
+        ):
+            await self._onoff(True)
+        address = self._node.unicast
+        access = aidot_custom_effect_set(self._tids.next(address), effect, dimming=dimming)
+        await self._link.request(address, access, OP_AIDOT_VENDOR_STATUS)
 
     async def set_detection_mode(self, mode: int, *, tid: int | None = None) -> None:
         address = self._node.unicast

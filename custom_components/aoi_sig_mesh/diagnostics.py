@@ -60,6 +60,10 @@ async def async_get_config_entry_diagnostics(
                     "detection_mode": record.state.detection_mode,
                     "energy_save": record.state.energy_save,
                     "energy_save_factor": record.state.energy_save_factor,
+                    "firmware_version": record.state.firmware_version,
+                    "protocol_version": record.state.protocol_version,
+                    "aidot_color_mode": record.state.aidot_color_mode,
+                    "effect_slot": record.state.effect_slot,
                 },
             }
             for record in coordinator.nodes.values()

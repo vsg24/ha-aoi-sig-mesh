@@ -11,6 +11,13 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.2.0
+
+- Add native dynamic Light Effects (`Rainbow`, `Sunset`, `Ocean`, `Forest`, `Warm Breath`, `Color Breath`, `Christmas`, `Halloween`, `Party`, plus `off`) to Linkind / AiDot (`CID 0x0504`) lights via AiDot vendor property `0x020A`.
+- Query real firmware and protocol version (`0x0000`) on connect and display the actual firmware version in Home Assistant Device Info (`sw_version`).
+- Sync active color mode (`0x0100`) on startup/refresh so Home Assistant knows whether a spotlight is in White (CCT) or Color (RGB) mode.
+- Add an **Energy saving level** (`number`) slider entity (`10–100%`) for tuning the SL5C energy-saving dimming factor (`0x0203`).
+
 ## 0.1.9
 
 - Invert the Linkind / AiDot SL5C `Solar light` binary sensor (`0x0306`): firmware reports bit 0 = `1` when dark (dusk triggered) and `0` when ambient light is detected, so `Solar light` now accurately shows "Light detected" in daylight and "No light" in darkness.

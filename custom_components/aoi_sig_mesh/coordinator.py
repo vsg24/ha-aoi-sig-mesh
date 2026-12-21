@@ -50,6 +50,7 @@ from .mesh.models import (
     AIDOT_PROP_DETECTION_MODE_NEW,
     DEFAULT_ENERGY_SAVE_FACTOR,
     OP_AIDOT_VENDOR_STATUS,
+    AidotEffect,
 )
 from .mesh.network import BeaconOutcome, MeshNetwork
 from .mesh.node import ROLE_HEALTH, ROLE_HSL, ROLE_LIGHTNESS, ROLE_ONOFF, MeshNode
@@ -682,7 +683,9 @@ class MeshCoordinator:
             return
         if is_vendor_opcode(message.opcode):
             if (
-                Quirk.AIDOT_BATTERY in record.quirks or Quirk.AIDOT_SOLAR in record.quirks
+                Quirk.AIDOT_BATTERY in record.quirks
+                or Quirk.AIDOT_SOLAR in record.quirks
+                or Quirk.AIDOT_EFFECTS in record.quirks
             ) and message.opcode == OP_AIDOT_VENDOR_STATUS:
                 _LOGGER.debug("AiDot vendor status from %s: %s", record.title, message.params.hex())
             else:
@@ -706,6 +709,7 @@ class MeshCoordinator:
             Quirk.OFF_VIA_ONOFF in record.quirks and ROLE_ONOFF in record.node.models
         )
         separate_hsl_brightness = Quirk.SEPARATE_HSL_BRIGHTNESS in record.quirks
+        prev_firmware = record.state.firmware_version
         # Seen (above) whichever element spoke; the state only from the one owning the model.
         update = (
             apply_status(
@@ -725,6 +729,11 @@ class MeshCoordinator:
                 separate_hsl_brightness=separate_hsl_brightness,
             )
             record.generation += 1  # a failed command no longer reverts over this
+        if (
+            record.state.firmware_version is not None
+            and record.state.firmware_version != prev_firmware
+        ):
+            self._update_device_info(record)
         self._notify(record.subentry_id)
         if update is not None and update.remaining_ms:
             self._schedule_follow_up(record, update.remaining_ms / 1000 + FOLLOW_UP_MARGIN)
@@ -876,7 +885,10 @@ class MeshCoordinator:
 
     async def _async_refresh(self, link: ProxyLink, record: NodeRecord) -> None:
         try:
-            await NodeCommands(link, record.node, record.quirks, self._tids).refresh()
+            commands = NodeCommands(link, record.node, record.quirks, self._tids)
+            await commands.refresh()
+            if Quirk.AIDOT_EFFECTS in record.quirks and record.state.firmware_version is None:
+                await commands.refresh_version()
         except (LinkClosedError, SeqNotSaved) as err:
             _LOGGER.debug("%s: refresh skipped: %s", record.title, err)
         except MeshTimeout:
@@ -1095,9 +1107,13 @@ class MeshCoordinator:
             record.state.hsl_lightness = hsl_lightness
         if kelvin is not None and record.node.is_tunable:
             record.state.kelvin = max(record.node.kelvin_min, min(record.node.kelvin_max, kelvin))
+            record.state.effect_slot = None
+            record.confirmed.effect_slot = None
         if hue is not None:
             record.state.hue = hue
             record.state.saturation = saturation
+            record.state.effect_slot = None
+            record.confirmed.effect_slot = None
         if ROLE_HSL in record.node.models:
             _LOGGER.debug(
                 "%s: light command lightness=%s hsl_lightness=%s kelvin=%s hue=%s saturation=%s",
@@ -1157,20 +1173,43 @@ class MeshCoordinator:
             if ack_key is not None:
                 self._ignored_detection_ack_tids.discard(ack_key)
 
-    async def async_set_energy_save(self, subentry_id: str, enabled: bool) -> None:
+    async def async_set_effect(
+        self, subentry_id: str, effect: AidotEffect, *, dimming: int | None = None
+    ) -> None:
         record = self.nodes[subentry_id]
         before = replace(record.state)
-        factor = (
-            record.state.energy_save_factor
-            if record.state.energy_save_factor is not None
-            else DEFAULT_ENERGY_SAVE_FACTOR
+        currently_on = bool(record.confirmed.on)
+        record.state.on = True
+        record.state.effect_slot = effect.slot_id
+        generation = self._begin(record)
+
+        async def _action(commands: NodeCommands) -> None:
+            await commands.set_effect(effect, currently_on=currently_on, dimming=dimming)
+            record.confirmed.on = True
+            record.confirmed.effect_slot = effect.slot_id
+
+        await self._async_command(record, _action, before, generation)
+
+    async def async_set_energy_save(
+        self, subentry_id: str, enabled: bool, *, factor: int | None = None
+    ) -> None:
+        record = self.nodes[subentry_id]
+        before = replace(record.state)
+        resolved_factor = (
+            max(0, min(100, int(factor)))
+            if factor is not None
+            else (
+                record.state.energy_save_factor
+                if record.state.energy_save_factor is not None
+                else DEFAULT_ENERGY_SAVE_FACTOR
+            )
         )
         record.state.energy_save = enabled
-        record.state.energy_save_factor = factor
+        record.state.energy_save_factor = resolved_factor
         generation = self._begin(record)
         await self._async_command(
             record,
-            lambda commands: commands.set_energy_save(enabled, factor),
+            lambda commands: commands.set_energy_save(enabled, resolved_factor),
             before,
             generation,
         )

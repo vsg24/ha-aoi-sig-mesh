@@ -43,12 +43,17 @@ def node_device_info(coordinator: MeshCoordinator, record: NodeRecord) -> Device
         device := entry_device(coordinator.hass, coordinator.entry.entry_id, network)
     ) is not None:
         parent["via_device_id"] = device.id
+    sw_version = (
+        record.state.firmware_version
+        if record.state.firmware_version is not None
+        else (None if node.vid is None else f"VID 0x{node.vid:04X}")
+    )
     return DeviceInfo(
         identifiers={(DOMAIN, f"{coordinator.network_id}_{node.unicast:04x}")},
         name=record.title,
         manufacturer=manufacturer,
         model=None if node.pid is None else f"PID 0x{node.pid:04X}",
-        sw_version=None if node.vid is None else f"VID 0x{node.vid:04X}",
+        sw_version=sw_version,
         **parent,  # type: ignore[arg-type]
     )
 

@@ -50,13 +50,123 @@ OP_HSL_TARGET_STATUS = 0x8279
 OP_AIDOT_VENDOR_SET = 0xF01102
 OP_AIDOT_VENDOR_GET = 0xF11102
 OP_AIDOT_VENDOR_STATUS = 0xF21102
+AIDOT_PROP_VERSION = 0x0000
+AIDOT_PROP_COLOR_MODE = 0x0100
+AIDOT_PROP_EFFECT_MODE = 0x0101
 AIDOT_PROP_SWITCH_DETECTION_MODE = 0x010B
 AIDOT_PROP_ENERGY_SAVE_MODE = 0x0203
+AIDOT_PROP_CUSTOM_EFFECT_MODE = 0x020A
 AIDOT_PROP_DETECTION_MODE_NEW = 0x0303
 AIDOT_PROP_ILLUMINATION_STATE = 0x0306
 AIDOT_PROP_BATTERY = 0x1000
 BATTERY_MAX = 100
 DEFAULT_ENERGY_SAVE_FACTOR = 80  # 0.8 * 100, default factor used by AiDot app
+
+# AiDot custom effect types (property 0x020A) and palette indices (row 0 = L 50%, H=col*12).
+AIDOT_EFFECT_TYPE_BREATHE = 0
+AIDOT_EFFECT_TYPE_GRADUAL = 1
+AIDOT_EFFECT_TYPE_RANDOM = 2
+
+
+@dataclass(frozen=True)
+class AidotEffect:
+    """Native dynamic effect definition encoded for AiDot property 0x020A."""
+
+    slot_id: int
+    name: str
+    mode: int  # 0=breathe, 1=gradual, 2=random
+    speed: int  # speed index (0=1s, 1=3s, 2=5s, 3=10s)
+    # Each step is (is_cct, value, dimming_pct):
+    # - is_cct=False: value is AiDot 7-bit palette index (1=Red, 3=Orange, 6=Yellow, 11=Green,
+    #   16=Cyan, 21=Blue, 24=Purple, 26=Magenta)
+    # - is_cct=True: value is kelvin // 100 (27=2700K, 65=6500K)
+    steps: tuple[tuple[bool, int, int], ...]
+
+
+AIDOT_EFFECTS: tuple[AidotEffect, ...] = (
+    AidotEffect(
+        slot_id=7,
+        name="Rainbow",
+        mode=AIDOT_EFFECT_TYPE_GRADUAL,
+        speed=1,
+        steps=(
+            (False, 1, 100),
+            (False, 6, 100),
+            (False, 11, 100),
+            (False, 16, 100),
+            (False, 21, 100),
+            (False, 26, 100),
+        ),
+    ),
+    AidotEffect(
+        slot_id=8,
+        name="Sunset",
+        mode=AIDOT_EFFECT_TYPE_GRADUAL,
+        speed=2,
+        steps=((False, 1, 100), (False, 3, 100), (True, 27, 100)),
+    ),
+    AidotEffect(
+        slot_id=9,
+        name="Ocean",
+        mode=AIDOT_EFFECT_TYPE_GRADUAL,
+        speed=2,
+        steps=((False, 21, 100), (False, 16, 100), (True, 65, 100)),
+    ),
+    AidotEffect(
+        slot_id=10,
+        name="Forest",
+        mode=AIDOT_EFFECT_TYPE_GRADUAL,
+        speed=2,
+        steps=((False, 11, 100), (False, 6, 100), (True, 27, 100)),
+    ),
+    AidotEffect(
+        slot_id=11,
+        name="Warm Breath",
+        mode=AIDOT_EFFECT_TYPE_BREATHE,
+        speed=1,
+        steps=((True, 27, 100),),
+    ),
+    AidotEffect(
+        slot_id=12,
+        name="Color Breath",
+        mode=AIDOT_EFFECT_TYPE_BREATHE,
+        speed=1,
+        steps=((False, 1, 100), (False, 11, 100), (False, 21, 100), (False, 24, 100)),
+    ),
+    AidotEffect(
+        slot_id=13,
+        name="Christmas",
+        mode=AIDOT_EFFECT_TYPE_GRADUAL,
+        speed=1,
+        steps=((False, 1, 100), (False, 11, 100), (True, 27, 100)),
+    ),
+    AidotEffect(
+        slot_id=14,
+        name="Halloween",
+        mode=AIDOT_EFFECT_TYPE_GRADUAL,
+        speed=1,
+        steps=((False, 3, 100), (False, 24, 100), (False, 1, 100)),
+    ),
+    AidotEffect(
+        slot_id=15,
+        name="Party",
+        mode=AIDOT_EFFECT_TYPE_RANDOM,
+        speed=0,
+        steps=(
+            (False, 1, 100),
+            (False, 3, 100),
+            (False, 6, 100),
+            (False, 11, 100),
+            (False, 16, 100),
+            (False, 21, 100),
+            (False, 24, 100),
+            (False, 26, 100),
+        ),
+    ),
+)
+AIDOT_EFFECTS_BY_NAME: dict[str, AidotEffect] = {e.name: e for e in AIDOT_EFFECTS}
+AIDOT_EFFECTS_BY_SLOT: dict[int, AidotEffect] = {e.slot_id: e for e in AIDOT_EFFECTS}
+AIDOT_EFFECT_NAMES: tuple[str, ...] = tuple(e.name for e in AIDOT_EFFECTS)
 
 # AiDot detection mode IDs (shared across solar spotlights and outdoor lights).
 AIDOT_DETECTION_MODES: dict[int, str] = {
@@ -314,6 +424,57 @@ def aidot_energy_save_set(
     )
 
 
+def aidot_version_get(tid: int) -> bytes:
+    """Query AiDot firmware and protocol version (vendor property 0x0000)."""
+    return encode_opcode(OP_AIDOT_VENDOR_GET) + struct.pack("<BH", tid & 0xFF, AIDOT_PROP_VERSION)
+
+
+def aidot_color_mode_get(tid: int) -> bytes:
+    """Query AiDot active color mode (vendor property 0x0100)."""
+    return encode_opcode(OP_AIDOT_VENDOR_GET) + struct.pack(
+        "<BH", tid & 0xFF, AIDOT_PROP_COLOR_MODE
+    )
+
+
+def aidot_custom_effect_get(tid: int) -> bytes:
+    """Query AiDot active custom effect mode (vendor property 0x020A)."""
+    return encode_opcode(OP_AIDOT_VENDOR_GET) + struct.pack(
+        "<BH", tid & 0xFF, AIDOT_PROP_CUSTOM_EFFECT_MODE
+    )
+
+
+def aidot_custom_effect_set(tid: int, effect: AidotEffect, *, dimming: int | None = None) -> bytes:
+    """Start an AiDot native dynamic effect (vendor property 0x020A)."""
+    count = len(effect.steps)
+    if not 1 <= count <= 15:
+        raise ValueError(f"effect step count {count} out of range 1-15")
+    type_and_count = ((effect.mode & 0x0F) << 4) | (count & 0x0F)
+    body = bytearray(
+        struct.pack(
+            "<BHBBB",
+            tid & 0xFF,
+            AIDOT_PROP_CUSTOM_EFFECT_MODE,
+            effect.slot_id & 0xFF,
+            type_and_count,
+            effect.speed & 0xFF,
+        )
+    )
+    for is_cct, color_val, step_dim in effect.steps:
+        color_byte = ((1 if is_cct else 0) << 7) | (color_val & 0x7F)
+        dim_byte = max(1, min(100, int(step_dim if dimming is None else dimming)))
+        body.append(color_byte)
+        body.append(dim_byte)
+    return encode_opcode(OP_AIDOT_VENDOR_SET) + bytes(body)
+
+
+@dataclass(frozen=True)
+class VersionStatus:
+    """Firmware and protocol version reported by AiDot vendor property 0x0000."""
+
+    version: str
+    protocol_version: int | None = None
+
+
 @dataclass(frozen=True)
 class BatteryStatus:
     """Battery percentage and optional charging/external-power flags from an AiDot node."""
@@ -517,3 +678,44 @@ def parse_aidot_energy_save_status(params: bytes) -> EnergySaveStatus | None:
     enabled = bool(params[4])
     factor = params[5] if len(params) >= 6 else None
     return EnergySaveStatus(enabled=enabled, factor=factor)
+
+
+def parse_aidot_version_status(params: bytes) -> VersionStatus | None:
+    """Parse AiDot firmware version status (property 0x0000, TLV with status byte)."""
+    if len(params) < 9:
+        return None
+    if int.from_bytes(params[1:3], "little") != AIDOT_PROP_VERSION:
+        return None
+    if params[3] != 0:
+        return None
+    data_len = params[5]
+    if data_len < 3 or len(params) < 6 + data_len:
+        return None
+    major, minor, patch = params[6], params[7], params[8]
+    proto = params[9] if data_len >= 4 else None
+    return VersionStatus(version=f"{major}.{minor}.{patch}", protocol_version=proto)
+
+
+def parse_aidot_color_mode_status(params: bytes) -> int | None:
+    """Parse AiDot active color mode status (property 0x0100, TLV with status byte)."""
+    if len(params) < 7:
+        return None
+    if int.from_bytes(params[1:3], "little") != AIDOT_PROP_COLOR_MODE:
+        return None
+    if params[3] != 0:
+        return None
+    data_len = params[5]
+    if data_len < 1 or len(params) < 6 + data_len:
+        return None
+    return params[6]
+
+
+def parse_aidot_custom_effect_status(params: bytes) -> int | None:
+    """Parse AiDot active custom effect slot ID (property 0x020A); 0 means no effect."""
+    if len(params) < 5:
+        return None
+    if int.from_bytes(params[1:3], "little") != AIDOT_PROP_CUSTOM_EFFECT_MODE:
+        return None
+    if params[3] != 0:
+        return None
+    return params[4]

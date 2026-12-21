@@ -7,8 +7,10 @@ from typing import Any
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_COLOR_TEMP_KELVIN,
+    ATTR_EFFECT,
     ATTR_HS_COLOR,
     ATTR_TRANSITION,
+    EFFECT_OFF,
     ColorMode,
     LightEntity,
     LightEntityFeature,
@@ -20,11 +22,19 @@ from . import AoiConfigEntry
 from .const import ROLE_LIGHT
 from .coordinator import MeshCoordinator, NodeRecord
 from .entity import AoiNodeEntity
+from .mesh.models import (
+    AIDOT_EFFECT_NAMES,
+    AIDOT_EFFECTS_BY_NAME,
+    AIDOT_EFFECTS_BY_SLOT,
+)
 from .mesh.node import ROLE_LIGHTNESS
 from .mesh.quirks import Quirk
 
 LIGHTNESS_MAX = 0xFFFF
 HSL_LIGHTNESS_MAX = 0x7FFF  # In SIG Mesh HSL, 0x8000 (50%) is full color and 0xFFFF is white
+# AiDot vendor property 0x0100 color mode: 0 = White/CCT, 1 = Color/RGB (verified live on SL5C).
+AIDOT_COLOR_MODE_WHITE = 0
+AIDOT_COLOR_MODE_COLOR = 1
 
 
 def brightness_to_lightness(brightness: int) -> int:
@@ -110,6 +120,11 @@ class AoiLight(AoiNodeEntity, LightEntity):
             modes.add(ColorMode.BRIGHTNESS if ROLE_LIGHTNESS in node.models else ColorMode.ONOFF)
         self._attr_supported_color_modes = modes
         self._color_mode = ColorMode.HS if node.is_color else next(iter(modes))
+        if node.is_color and Quirk.AIDOT_EFFECTS in record.quirks:
+            self._attr_supported_features = (
+                LightEntityFeature.TRANSITION | LightEntityFeature.EFFECT
+            )
+            self._attr_effect_list = [EFFECT_OFF, *AIDOT_EFFECT_NAMES]
 
     @property
     def _separate_hsl_brightness(self) -> bool:
@@ -117,7 +132,26 @@ class AoiLight(AoiNodeEntity, LightEntity):
 
     @property
     def color_mode(self) -> ColorMode:
+        aidot_mode = getattr(self.record.state, "aidot_color_mode", None)
+        if aidot_mode == AIDOT_COLOR_MODE_WHITE and ColorMode.COLOR_TEMP in (
+            self._attr_supported_color_modes
+        ):
+            return ColorMode.COLOR_TEMP
+        if aidot_mode == AIDOT_COLOR_MODE_COLOR and ColorMode.HS in (
+            self._attr_supported_color_modes
+        ):
+            return ColorMode.HS
         return self._color_mode
+
+    @property
+    def effect(self) -> str | None:
+        if not self._attr_effect_list:
+            return None
+        slot = getattr(self.record.state, "effect_slot", None)
+        if slot is None:
+            return None
+        found = AIDOT_EFFECTS_BY_SLOT.get(slot)
+        return None if found is None else found.name
 
     @property
     def is_on(self) -> bool | None:
@@ -130,7 +164,7 @@ class AoiLight(AoiNodeEntity, LightEntity):
             or self.record.state.lightness is None
         ):
             return None
-        if not self._separate_hsl_brightness and self._color_mode == ColorMode.HS:
+        if not self._separate_hsl_brightness and self.color_mode == ColorMode.HS:
             return hsl_lightness_to_brightness(self.record.state.lightness)
         return lightness_to_brightness(self.record.state.lightness)
 
@@ -160,10 +194,39 @@ class AoiLight(AoiNodeEntity, LightEntity):
         brightness = kwargs.get(ATTR_BRIGHTNESS)
         hs_color = kwargs.get(ATTR_HS_COLOR)
         kelvin = kwargs.get(ATTR_COLOR_TEMP_KELVIN)
-        if ATTR_COLOR_TEMP_KELVIN in kwargs:
+        effect = kwargs.get(ATTR_EFFECT)
+        if effect is not None and Quirk.AIDOT_EFFECTS in getattr(self.record, "quirks", Quirk.NONE):
+            if effect == EFFECT_OFF:
+                if self.color_mode == ColorMode.COLOR_TEMP and self.record.state.kelvin:
+                    kelvin = self.record.state.kelvin
+                elif self.hs_color is not None:
+                    hs_color = self.hs_color
+                else:
+                    hs_color = (0.0, 0.0)
+            elif (aidot_effect := AIDOT_EFFECTS_BY_NAME.get(effect)) is not None:
+                dimming = (
+                    max(1, round(brightness * 100 / 255))
+                    if brightness is not None
+                    else (
+                        max(1, round(self.brightness * 100 / 255))
+                        if self.brightness is not None
+                        else 100
+                    )
+                )
+                await self.coordinator.async_set_effect(
+                    self.record.subentry_id, aidot_effect, dimming=dimming
+                )
+                return
+            else:
+                raise ValueError(f"Unsupported effect: {effect}")
+        if ATTR_COLOR_TEMP_KELVIN in kwargs or (effect == EFFECT_OFF and kelvin is not None):
             self._color_mode = ColorMode.COLOR_TEMP
+            if hasattr(self.record.state, "aidot_color_mode"):
+                self.record.state.aidot_color_mode = AIDOT_COLOR_MODE_WHITE
         elif hs_color is not None:
             self._color_mode = ColorMode.HS
+            if hasattr(self.record.state, "aidot_color_mode"):
+                self.record.state.aidot_color_mode = AIDOT_COLOR_MODE_COLOR
         if self._separate_hsl_brightness:
             lightness = None if brightness is None else brightness_to_lightness(brightness)
             hsl_lightness: int | None = None

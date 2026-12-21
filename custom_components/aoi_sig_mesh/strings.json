@@ -239,6 +239,11 @@
         "name": "Reconnect"
       }
     },
+    "number": {
+      "energy_save_factor": {
+        "name": "Energy saving level"
+      }
+    },
     "select": {
       "detection_mode": {
         "name": "Detection mode",

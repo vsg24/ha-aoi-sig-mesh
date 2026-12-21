@@ -680,3 +680,40 @@ def test_aidot_solar_refresh_and_commands():
         assert state.energy_save_factor == 80
 
     run(scenario())
+
+
+def test_aidot_version_color_mode_and_effects_codecs():
+    from mesh.models import (
+        AIDOT_EFFECTS_BY_NAME,
+        OP_AIDOT_VENDOR_STATUS,
+        aidot_color_mode_get,
+        aidot_custom_effect_get,
+        aidot_custom_effect_set,
+        aidot_version_get,
+        parse_aidot_color_mode_status,
+        parse_aidot_custom_effect_status,
+        parse_aidot_version_status,
+    )
+
+    assert aidot_version_get(0x21) == bytes.fromhex("f11102210000")
+    assert aidot_color_mode_get(0x22) == bytes.fromhex("f11102220001")
+    assert aidot_custom_effect_get(0x23) == bytes.fromhex("f11102230a02")
+
+    warm = AIDOT_EFFECTS_BY_NAME["Warm Breath"]
+    # slot 11 (0x0b), mode 0 | count 1 -> 0x01, speed 1, step: CCT 27 -> 0x9b, dim 80 -> 0x50
+    assert aidot_custom_effect_set(0x24, warm, dimming=80) == bytes.fromhex(
+        "f01102240a020b01019b50"
+    )
+
+    ver = parse_aidot_version_status(bytes.fromhex("2100000001040201050a"))
+    assert ver is not None
+    assert (ver.version, ver.protocol_version) == ("2.1.5", 10)
+    assert parse_aidot_color_mode_status(bytes.fromhex("22000100010100")) == 0
+    assert parse_aidot_custom_effect_status(bytes.fromhex("230a02000b")) == 11
+
+    state = NodeState()
+    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "2100000001040201050a")) is not None
+    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "22000100010100")) is not None
+    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "230a02000b")) is not None
+    assert (state.firmware_version, state.protocol_version) == ("2.1.5", 10)
+    assert (state.aidot_color_mode, state.effect_slot) == (0, 11)

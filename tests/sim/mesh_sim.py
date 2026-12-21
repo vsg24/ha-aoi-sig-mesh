@@ -31,9 +31,12 @@ from mesh.crypto import k4
 from mesh.errors import LinkClosedError, MalformedPDUError
 from mesh.models import (
     AIDOT_PROP_BATTERY,
+    AIDOT_PROP_COLOR_MODE,
+    AIDOT_PROP_CUSTOM_EFFECT_MODE,
     AIDOT_PROP_DETECTION_MODE_NEW,
     AIDOT_PROP_ENERGY_SAVE_MODE,
     AIDOT_PROP_ILLUMINATION_STATE,
+    AIDOT_PROP_VERSION,
     OP_AIDOT_VENDOR_GET,
     OP_AIDOT_VENDOR_SET,
     OP_AIDOT_VENDOR_STATUS,
@@ -199,6 +202,9 @@ class SimNode:
     detection_mode: int = 1
     energy_save: bool = False
     energy_save_factor: int = 80
+    firmware_version: tuple[int, int, int, int] = (2, 1, 5, 10)
+    aidot_color_mode: int = 1
+    effect_slot: int = 0
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -423,6 +429,15 @@ class SimNode:
                     [0x00, 1 if self.energy_save else 0, self.energy_save_factor]
                 )
                 return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
+            if prop_id == AIDOT_PROP_VERSION:
+                payload = header + bytes([0x00, 0x01, 0x04, *self.firmware_version])
+                return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
+            if prop_id == AIDOT_PROP_COLOR_MODE:
+                payload = header + bytes([0x00, 0x01, 0x01, self.aidot_color_mode])
+                return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
+            if prop_id == AIDOT_PROP_CUSTOM_EFFECT_MODE:
+                payload = header + bytes([0x00, self.effect_slot])
+                return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
         if opcode == OP_AIDOT_VENDOR_SET:
             if prop_id == AIDOT_PROP_DETECTION_MODE_NEW and len(params) >= 4:
                 self.detection_mode = params[3] & 0x7F
@@ -431,6 +446,10 @@ class SimNode:
             if prop_id == AIDOT_PROP_ENERGY_SAVE_MODE and len(params) >= 5:
                 self.energy_save = bool(params[3])
                 self.energy_save_factor = params[4]
+                payload = header + bytes([0x00])
+                return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
+            if prop_id == AIDOT_PROP_CUSTOM_EFFECT_MODE and len(params) >= 6:
+                self.effect_slot = params[3]
                 payload = header + bytes([0x00])
                 return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
         return []

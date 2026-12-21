@@ -288,6 +288,52 @@ async def test_aidot_sl5c_solar_binary_sensors_select_and_energy_save_switch(
     )
     assert lamp.energy_save is False
     assert hass.states.get(energy_id).state == "off"
+
+    # Energy saving level number slider
+    factor_id = registry.async_get_entity_id(
+        "number", DOMAIN, f"{NETWORK_ID}_00b0_energy_save_factor"
+    )
+    assert factor_id is not None
+    assert hass.states.get(factor_id).state == "80.0"
+    await hass.services.async_call(
+        "number",
+        "set_value",
+        {"entity_id": factor_id, "value": 60},
+        blocking=True,
+    )
+    assert lamp.energy_save_factor == 60
+    assert lamp.energy_save is False
+    assert hass.states.get(factor_id).state == "60.0"
+
+    # Firmware version updated in device registry & light effects work end-to-end
+    from homeassistant.helpers import device_registry as dr
+
+    light_id = registry.async_get_entity_id("light", DOMAIN, f"{NETWORK_ID}_00b0_light")
+    assert light_id is not None
+    await until(
+        lambda: (
+            dr.async_get(hass).async_get(registry.async_get(light_id).device_id).sw_version
+            == "2.1.5"
+        )
+    )
+    assert "Rainbow" in hass.states.get(light_id).attributes["effect_list"]
+
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": light_id, "effect": "Rainbow"},
+        blocking=True,
+    )
+    assert lamp.effect_slot == 7
+    assert hass.states.get(light_id).attributes["effect"] == "Rainbow"
+
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": light_id, "effect": "off"},
+        blocking=True,
+    )
+    assert hass.states.get(light_id).attributes.get("effect") is None
     await hass.config_entries.async_unload(entry.entry_id)
 
 

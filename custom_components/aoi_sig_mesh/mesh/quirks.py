@@ -16,6 +16,9 @@ class Quirk(enum.Flag):
     SEPARATE_HSL_BRIGHTNESS = (
         enum.auto()
     )  # HSL sets full-brightness color; Lightness sets 0..65535 dimmer
+    AIDOT_EFFECTS = (
+        enum.auto()
+    )  # AiDot vendor firmware version (0x0000), color mode (0x0100), effects (0x020A)
 
 
 CID_TUYA = 0x07D0
@@ -33,6 +36,7 @@ AIDOT_QUIRKS = (
     | Quirk.IGNORE_VENDOR_OPCODES
     | Quirk.BLINK_FOR_IDENTIFY
     | Quirk.SEPARATE_HSL_BRIGHTNESS
+    | Quirk.AIDOT_EFFECTS
 )
 
 QUIRKS: dict[tuple[int, int | None], Quirk] = {
