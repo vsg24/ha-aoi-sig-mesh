@@ -306,3 +306,86 @@ def test_a_link_failure_at_the_range_read_propagates(error):
             await configure_node(link, network, bare_node(bulb), publish=True)
 
     run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("kind", "elements", "expected"),
+    [
+        (
+            "hsl",
+            1,
+            {"onoff": 0, "lightness": 0, "hsl": 0},
+        ),
+        (
+            "ctl",
+            2,
+            {"onoff": 0, "lightness": 0, "ctl": 0, "ctl_temp": 1},
+        ),
+    ],
+)
+def test_skip_composition_and_auto_bind_on_appkey_add(kind, elements, expected):
+    """Firmware like Linkind/AiDot PHYPLUS ignores Composition Data Get, auto-binds its
+    models on Config AppKey Add, and answers AppKey-secured model Get requests directly."""
+
+    async def scenario():
+        sim = SimMesh()
+        bulb = sim.add_node(kind, configured=False)
+        network, link = await open_link(sim)
+        real_request = link.request
+
+        async def request(dst, access, response_opcode, **kwargs):
+            if response_opcode == 0x0002:  # OP_COMPOSITION_STATUS ignored by firmware
+                from mesh.errors import MeshTimeout
+
+                raise MeshTimeout("no 0x0002")
+            reply = await real_request(dst, access, response_opcode, **kwargs)
+            if response_opcode == 0x8003:  # OP_APPKEY_STATUS: firmware auto-binds all models
+                bulb.bindings.update(
+                    {
+                        (bulb.unicast, 0x1000),
+                        (bulb.unicast, 0x1300),
+                        (bulb.unicast, 0x1303),
+                        (bulb.unicast + 1, 0x1306),
+                        (bulb.unicast, 0x1307),
+                    }
+                )
+            return reply
+
+        link.request = request
+        node = MeshNode(unicast=bulb.unicast, element_count=elements, dev_key=bulb.dev_key)
+        result = await configure_node(link, network, node, publish=True)
+        assert bulb.has_app_key is True
+        expected_models = {role: bulb.unicast + offset for role, offset in expected.items()}
+        assert node.models == expected_models
+        assert result.bound == list(expected)
+
+    run(scenario())
+
+
+def test_auto_bound_firmware_that_ignores_model_app_bind_still_configures():
+    async def scenario():
+        sim = SimMesh()
+        bulb = sim.add_node("ctl", configured=False)
+        bulb.refuse_bind = {0x1000, 0x1300, 0x1303, 0x1306}
+        network, link = await open_link(sim)
+        real_request = link.request
+
+        async def request(dst, access, response_opcode, **kwargs):
+            reply = await real_request(dst, access, response_opcode, **kwargs)
+            if response_opcode == 0x8003:  # auto-bound when AppKey Add succeeded
+                bulb.bindings.update(
+                    {
+                        (bulb.unicast, 0x1000),
+                        (bulb.unicast, 0x1300),
+                        (bulb.unicast, 0x1303),
+                        (bulb.unicast + 1, 0x1306),
+                    }
+                )
+            return reply
+
+        link.request = request
+        node = bare_node(bulb)
+        result = await configure_node(link, network, node, publish=False)
+        assert result.bound == ["onoff", "lightness", "ctl", "ctl_temp"]
+
+    run(scenario())

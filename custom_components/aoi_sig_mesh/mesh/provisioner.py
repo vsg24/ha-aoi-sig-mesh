@@ -10,7 +10,7 @@ import os
 import struct
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -18,6 +18,9 @@ from .crypto import aes_cmac, ccm_decrypt, ccm_encrypt, k1, s1
 from .errors import MalformedPDUError, MeshCryptoError, MeshError, ProvisioningError
 from .pdu import PDU_PROVISIONING, ProxyReassembler, proxy_pdus
 from .proxy import GattTransport
+
+if TYPE_CHECKING:
+    from .node import MeshNode
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -279,6 +282,7 @@ class ProvisioningResult:
     element_count: int
     dev_key: bytes = field(repr=False)
     capabilities: Capabilities
+    configured_node: MeshNode | None = None
 
 
 class Provisioner:
@@ -443,6 +447,7 @@ class UnprovisionedDevice:
     uuid: bytes  # Device UUID
     oob_info: int
     remote: bool = False  # seen only through a remote (ESPHome) Bluetooth proxy
+    cid_hint: int | None = None  # optional manufacturer Company ID hint from advert data
 
 
 def parse_provisioning_service_data(data: bytes) -> tuple[bytes, int] | None:
@@ -467,8 +472,15 @@ async def provision_device(
     iv_index: int,
     flags: int = 0,
     assign: Callable[[Capabilities], Awaitable[int]],
+    on_provisioned: Callable[[GattTransport, ProvisioningResult], Awaitable[MeshNode | None]]
+    | None = None,
 ) -> ProvisioningResult:
-    """Connect to ``address`` over PB-GATT, provision it, and always close the link."""
+    """Connect to ``address`` over PB-GATT, provision it, and always close the link.
+
+    When ``on_provisioned`` is supplied and the transport exposes Mesh Proxy (0x1828) on the
+    same BLE connection, it runs before the link closes so dual-service firmware can receive
+    its AppKey immediately without waiting for a separate proxy advertisement.
+    """
     limit = PROVISIONING_CONNECT_TIMEOUT
     try:
         async with asyncio.timeout(limit) as deadline:
@@ -480,13 +492,44 @@ async def provision_device(
             raise ProvisioningError("connect", f"timed out after {limit:g} s") from err
         raise ProvisioningError("connect", f"cannot connect: {err}") from err
     try:
-        return await Provisioner(transport).provision(
+        result = await Provisioner(transport).provision(
             net_key=net_key,
             net_key_index=net_key_index,
             iv_index=iv_index,
             flags=flags,
             assign=assign,
         )
+        if on_provisioned is not None:
+            open_proxy = getattr(transport, "async_open_proxy", None)
+            if open_proxy is not None:
+                proxy_transport: GattTransport | None = None
+                try:
+                    proxy_transport = await open_proxy()
+                except Exception as err:
+                    _LOGGER.debug(
+                        "Provisioning %s: same-link proxy handoff unavailable: %s",
+                        address,
+                        err,
+                    )
+                if proxy_transport is not None:
+                    try:
+                        configured = await on_provisioned(proxy_transport, result)
+                    except Exception as err:
+                        _LOGGER.debug(
+                            "Provisioning %s: inline post-provisioning setup deferred: %s",
+                            address,
+                            err,
+                        )
+                    else:
+                        if configured is not None:
+                            result = ProvisioningResult(
+                                unicast=result.unicast,
+                                element_count=result.element_count,
+                                dev_key=result.dev_key,
+                                capabilities=result.capabilities,
+                                configured_node=configured,
+                            )
+        return result
     finally:
         with contextlib.suppress(Exception):
             async with asyncio.timeout(CLOSE_TIMEOUT):

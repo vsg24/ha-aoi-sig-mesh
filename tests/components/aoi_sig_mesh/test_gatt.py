@@ -322,3 +322,63 @@ async def test_a_hung_disconnect_is_bounded_even_after_an_outer_cancel(
 
     assert asyncio.get_running_loop().time() - started < 1
     assert client.disconnects == 1
+
+
+async def test_open_proxy_on_dual_service_provisioning_link() -> None:
+    """Dual-service devices (0x1827 + 0x1828) hand off to 0x1828 without disconnecting."""
+    client = FakeClient(
+        services=[
+            FakeService(
+                PROVISIONING_SERVICE_UUID,
+                [
+                    FakeChar(PROVISIONING_DATA_IN_UUID, 0x30, 20),
+                    FakeChar(PROVISIONING_DATA_OUT_UUID, 0x32),
+                ],
+            ),
+            FakeService(
+                PROXY_SERVICE_UUID,
+                [
+                    FakeChar(DATA_IN_UUID, 0x20, 66),
+                    FakeChar(DATA_OUT_UUID, 0x22),
+                ],
+            ),
+        ]
+    )
+    prov = BleakGattTransport.provisioning()
+    await prov.async_attach(client)
+    proxy_transport = await prov.async_open_proxy()
+    assert proxy_transport is not None
+    assert proxy_transport.is_connected
+
+    received: list[bytes] = []
+    disconnected: list[bool] = []
+    proxy_transport.set_notify_callback(received.append)
+    proxy_transport.set_disconnect_callback(lambda: disconnected.append(True))
+
+    await proxy_transport.write(b"\x02\x00")
+    client.notify[0x22](None, bytearray(b"\x02\x03"))
+    assert client.writes == [(0x20, b"\x02\x00", False)]
+    assert received == [b"\x02\x03"]
+
+    # Closing the child proxy transport does not disconnect the shared client.
+    await proxy_transport.close()
+    assert client.disconnects == 0
+    assert prov.is_connected
+
+    # Parent disconnect callback propagates to child when still open, and parent close disconnects.
+    proxy_transport2 = await prov.async_open_proxy()
+    assert proxy_transport2 is not None
+    proxy_transport2.set_disconnect_callback(lambda: disconnected.append(True))
+    prov.handle_disconnect(client)
+    assert disconnected == [True]
+
+    await prov.close()
+    assert client.disconnects == 1
+
+
+async def test_open_proxy_returns_none_when_proxy_service_is_absent() -> None:
+    client = factory_reset_plug()
+    prov = BleakGattTransport.provisioning()
+    await prov.async_attach(client)
+    assert await prov.async_open_proxy() is None
+    await prov.close()

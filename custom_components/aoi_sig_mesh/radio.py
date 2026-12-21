@@ -16,8 +16,10 @@ from .gatt import BleakGattTransport
 from .mesh.connection import ProxyCandidate
 from .mesh.errors import MeshError
 from .mesh.provisioner import UnprovisionedDevice, parse_provisioning_service_data
+from .mesh.quirks import CID_AIDOT
 
 CONNECT_ATTEMPTS = 3
+AIDOT_ADV_MANUFACTURER_ID = 0x2304  # PHYPLUS / AiDot unprovisioned BLE Mesh advert company ID
 
 
 def candidate_from_info(info: bluetooth.BluetoothServiceInfoBleak) -> ProxyCandidate:
@@ -75,6 +77,8 @@ class HaBluetoothRadio:
             if parsed is None:
                 continue
             scanner = bluetooth.async_scanner_by_source(self._hass, info.source)
+            mfg = getattr(info, "manufacturer_data", None) or {}
+            cid_hint = CID_AIDOT if (CID_AIDOT in mfg or AIDOT_ADV_MANUFACTURER_ID in mfg) else None
             found.append(
                 UnprovisionedDevice(
                     address=info.address.upper(),
@@ -83,6 +87,7 @@ class HaBluetoothRadio:
                     uuid=parsed[0],
                     oob_info=parsed[1],
                     remote=isinstance(scanner, bluetooth.BaseHaRemoteScanner),
+                    cid_hint=cid_hint,
                 )
             )
         found.sort(key=lambda d: -999 if d.rssi is None else d.rssi, reverse=True)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -39,14 +40,18 @@ class BleakGattTransport:
         *,
         label: str = "Mesh Proxy",
         clear_cache_on_close: bool = False,
+        owns_client: bool = True,
     ) -> None:
         self._service_uuid = service_uuid
         self._data_in_uuid = data_in_uuid
         self._data_out_uuid = data_out_uuid
         self._label = label
         self._clear_cache_on_close = clear_cache_on_close
+        self._owns_client = owns_client
         self._client: Any = None
         self._data_in: Any = None
+        self._data_out: Any = None
+        self._child: BleakGattTransport | None = None
         self._notify: Callable[[bytes], None] | None = None
         self._disconnect: Callable[[], None] | None = None
         self._closed = False
@@ -94,6 +99,7 @@ class BleakGattTransport:
         if data_in is None or data_out is None:
             raise MeshError(f"the {self._label} service lacks Data In/Out")
         self._data_in = data_in
+        self._data_out = data_out
         self.max_write = max(MIN_WRITE, int(data_in.max_write_without_response_size or 0))
         limit = WRITE_TIMEOUT
         try:
@@ -110,11 +116,43 @@ class BleakGattTransport:
             "%s characteristics: in=%s out=%s", self._label, data_in.handle, data_out.handle
         )
 
+    def has_service(self, service_uuid: str) -> bool:
+        """Whether the attached client exposes ``service_uuid``."""
+        client = self._client
+        if client is None:
+            return False
+        wanted = service_uuid.lower()
+        return any(str(s.uuid).lower() == wanted for s in client.services)
+
+    async def async_open_proxy(self) -> BleakGattTransport | None:
+        """Attach a Mesh Proxy (0x1828) transport on the same connected BLE client.
+
+        Returns None when the device does not expose 0x1828 alongside 0x1827. The parent
+        transport keeps ownership of disconnecting the BLE client on close().
+        """
+        if not self.is_connected or self._client is None:
+            return None
+        if not self.has_service(PROXY_SERVICE_UUID):
+            return None
+        self._notify = None
+        if self._data_out is not None:
+            stop_notify = getattr(self._client, "stop_notify", None)
+            if stop_notify is not None:
+                with contextlib.suppress(Exception):
+                    async with asyncio.timeout(WRITE_TIMEOUT):
+                        await stop_notify(self._data_out)
+        proxy_transport = BleakGattTransport(owns_client=False)
+        await proxy_transport.async_attach(self._client)
+        self._child = proxy_transport
+        return proxy_transport
+
     def handle_disconnect(self, client: Any) -> None:
         """bleak's disconnected callback. Callbacks from any other client are stale."""
         if client is not self._client or self._closed:
             return
         self._closed = True
+        if self._child is not None:
+            self._child.handle_disconnect(client)
         if self._disconnect is not None:
             self._disconnect()
 
@@ -135,8 +173,10 @@ class BleakGattTransport:
 
     async def close(self) -> None:
         self._closed = True
+        self._notify = None
+        self._disconnect = None
         client = self._client
-        if client is None:
+        if client is None or not self._owns_client:
             return
         try:
             clear_cache = getattr(client, "clear_cache", None)

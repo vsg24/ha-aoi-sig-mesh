@@ -11,6 +11,11 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.1.4
+
+- Hand off dual-service (`0x1827` + `0x1828`) BLE Mesh devices directly to `0x1828` on the same connection right after PB-GATT `PROV_COMPLETE`, sending Proxy Filter and `Config AppKey Add` before disconnecting so Linkind / AiDot SL5C lights commit provisioning instead of timing out and resetting.
+- Fall back to `Config AppKey Add` and AppKey-secured SIG model probing (`OnOff`, `Lightness`, `CTL`, `CTL Temp`, `HSL`) when firmware ignores `Config Composition Data Get` and auto-binds models on `AppKey Add` (as used by Linkind / AiDot PHYPLUS `NEW_PROTOCOL` devices), and carry a `CID 0x0504` hint from `0x2304`/`0x0504` unprovisioned manufacturer data so AiDot quirks apply immediately.
+
 ## 0.1.3
 
 - Fall back to connecting directly to known node MACs when no `0x1828` proxy advertisement has been seen yet in passive scans, skip the BLE GATT service cache on those connects so newly provisioned nodes immediately discover `0x1828`, and log available GATT services if `0x1828` is absent.

@@ -16,13 +16,18 @@ from .const import (
     CONF_MAC,
     CONF_NET_KEY,
     CONF_NET_KEY_INDEX,
+    CONF_PUBLISH_SETUP,
     CONF_RANGE_HIGH,
     CONF_RANGE_LOW,
+    DEFAULT_PUBLISH_SETUP,
     DOMAIN,
     SUBENTRY_NODE,
 )
 from .coordinator import claimed_range
+from .mesh.configure import configure_node
 from .mesh.errors import MeshError, ProvisioningError
+from .mesh.network import MeshNetwork
+from .mesh.node import MeshNode
 from .mesh.pdu import NetworkKeys
 from .mesh.provisioner import (
     FLAG_IV_UPDATE,
@@ -33,6 +38,7 @@ from .mesh.provisioner import (
     UnprovisionedDevice,
     provision_device,
 )
+from .mesh.proxy import GattTransport, ProxyLink
 from .radio import HaBluetoothRadio
 from .store import AddressBook, NetworkStore
 
@@ -115,8 +121,17 @@ async def async_provision_into_entry(
 ) -> ProvisioningResult:
     """Provision ``device`` into the network of ``entry`` (loaded or not)."""
     iv_index, iv_update = await async_entry_iv(hass, entry)
+    network = entry.runtime_data.network if entry.state is ConfigEntryState.LOADED else None
+    publish = bool(entry.options.get(CONF_PUBLISH_SETUP, DEFAULT_PUBLISH_SETUP))
     return await async_provision_device(
-        hass, entry.data, device, iv_index=iv_index, iv_update=iv_update, taken=entry_taken(entry)
+        hass,
+        entry.data,
+        device,
+        iv_index=iv_index,
+        iv_update=iv_update,
+        taken=entry_taken(entry),
+        network=network,
+        publish=publish,
     )
 
 
@@ -128,6 +143,8 @@ async def async_provision_device(
     iv_index: int,
     iv_update: bool = False,
     taken: list[tuple[int, int]],
+    network: MeshNetwork | None = None,
+    publish: bool = DEFAULT_PUBLISH_SETUP,
 ) -> ProvisioningResult:
     """Provision ``device`` into the network whose entry data is ``data``.
 
@@ -153,6 +170,39 @@ async def async_provision_device(
         except (OSError, HomeAssistantError) as err:  # the strict save (WriteError) failed
             raise ProvisionFailed("cannot_save", "capabilities", str(err)) from err
 
+    on_provisioned = None
+    if network is not None:
+
+        async def _configure_inline(
+            proxy_transport: GattTransport, result: ProvisioningResult
+        ) -> MeshNode | None:
+            network.forget_replay(result.unicast, result.element_count)
+            node = MeshNode(
+                unicast=result.unicast,
+                element_count=result.element_count,
+                dev_key=result.dev_key,
+                cid=device.cid_hint,
+            )
+            link = ProxyLink(
+                network,
+                proxy_transport,
+                dev_key_for=lambda addr: result.dev_key if addr == result.unicast else None,
+            )
+            try:
+                await link.start()
+                await configure_node(link, network, node, publish=publish)
+                _LOGGER.info(
+                    "Configured %s (0x%04X) inline on the provisioning link (models: %s)",
+                    device.address,
+                    node.unicast,
+                    ", ".join(sorted(node.models)) or "none",
+                )
+                return node
+            finally:
+                await link.close()
+
+        on_provisioned = _configure_inline
+
     try:
         return await provision_device(
             HaBluetoothRadio(hass),
@@ -162,6 +212,7 @@ async def async_provision_device(
             iv_index=iv_index,
             flags=FLAG_IV_UPDATE if iv_update else 0,
             assign=assign,
+            on_provisioned=on_provisioned,
         )
     except ProvisioningError as err:
         if isinstance(err, OobRequired):

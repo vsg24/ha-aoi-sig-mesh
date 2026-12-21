@@ -12,6 +12,7 @@ from .config import (
     OP_MODEL_APP_STATUS,
     OP_PUBLICATION_STATUS,
     STATUS_SUCCESS,
+    CompositionData,
     config_appkey_add,
     config_composition_get,
     config_model_app_bind,
@@ -19,7 +20,7 @@ from .config import (
     parse_composition_status,
     parse_status_code,
 )
-from .errors import LinkClosedError, MeshError, SeqNotSaved
+from .errors import LinkClosedError, MeshError, MeshTimeout, SeqNotSaved
 from .models import (
     KELVIN_MAX,
     KELVIN_MIN,
@@ -29,8 +30,18 @@ from .models import (
     MODEL_LIGHT_CTL_TEMP_SERVER,
     MODEL_LIGHT_HSL_SERVER,
     MODEL_LIGHT_LIGHTNESS_SERVER,
+    OP_CTL_STATUS,
     OP_CTL_TEMP_RANGE_STATUS,
+    OP_CTL_TEMP_STATUS,
+    OP_HSL_STATUS,
+    OP_LIGHTNESS_STATUS,
+    OP_ONOFF_STATUS,
+    ctl_get,
+    ctl_temperature_get,
     ctl_temperature_range_get,
+    hsl_get,
+    lightness_get,
+    onoff_get,
     parse_ctl_temperature_range_status,
 )
 from .network import MeshNetwork
@@ -48,6 +59,8 @@ from .proxy import ProxyLink
 _LOGGER = logging.getLogger(__name__)
 
 STATUS_KEY_INDEX_ALREADY_STORED = 0x06  # a DIFFERENT key is stored at that index
+COMPOSITION_ATTEMPTS = 2  # try Composition Data Get twice before falling back to AppKey Add
+PROBE_ATTEMPTS = 1  # single-attempt probes for auto-bound / skip-composition firmware
 RANGE_ATTEMPTS = 2
 CONFIG_TIMEOUT_MULTIPLIER = 2.0  # segmented Composition/AppKey exchanges need more headroom
 
@@ -89,6 +102,8 @@ async def configure_node(
     """
     dev_key = node.dev_key
     config_timeout = proxy.REQUEST_TIMEOUT * CONFIG_TIMEOUT_MULTIPLIER
+    composition: CompositionData | None = None
+    composition_err: Exception | None = None
     try:
         reply = await link.request(
             node.unicast,
@@ -96,8 +111,19 @@ async def configure_node(
             OP_COMPOSITION_STATUS,
             dev_key=dev_key,
             timeout=config_timeout,
+            attempts=COMPOSITION_ATTEMPTS,
         )
         composition = parse_composition_status(reply.params)
+    except (LinkClosedError, SeqNotSaved):
+        raise
+    except MeshTimeout as err:
+        # Some firmware (e.g. Linkind/AiDot PHYPLUS) ignores Composition Data Get and expects
+        # Config AppKey Add directly. Try AppKey Add before giving up on the node.
+        composition_err = err
+        _LOGGER.debug(
+            "Node 0x%04X: Composition Data Get timed out; trying AppKey Add directly",
+            node.unicast,
+        )
     except (MeshError, ValueError) as err:
         raise ConfigureError("composition", str(err)) from err
 
@@ -110,7 +136,11 @@ async def configure_node(
             timeout=config_timeout,
         )
         status = parse_status_code(reply.params)
+    except (LinkClosedError, SeqNotSaved):
+        raise
     except MeshError as err:
+        if composition_err is not None:
+            raise ConfigureError("composition", str(composition_err)) from err
         raise ConfigureError("appkey", str(err)) from err
     if status == STATUS_KEY_INDEX_ALREADY_STORED:
         # The spec answers Success when the same key is already stored at this index, so 0x06
@@ -122,27 +152,73 @@ async def configure_node(
         )
     if status != STATUS_SUCCESS:
         raise ConfigureError("appkey", f"status 0x{status:02X}")
-    node.apply_composition(composition)
+
+    auto_bound = False
+    if composition is None:
+        # Try Composition Data Get once more now that the AppKey is installed.
+        try:
+            reply = await link.request(
+                node.unicast,
+                config_composition_get(0),
+                OP_COMPOSITION_STATUS,
+                dev_key=dev_key,
+                timeout=proxy.REQUEST_TIMEOUT,
+                attempts=PROBE_ATTEMPTS,
+            )
+            composition = parse_composition_status(reply.params)
+        except (LinkClosedError, SeqNotSaved):
+            raise
+        except (MeshError, ValueError):
+            pass
+
+    if composition is not None:
+        node.apply_composition(composition)
+    else:
+        probed = await _probe_models(link, node)
+        if not probed:
+            raise ConfigureError("composition", str(composition_err))
+        node.models = probed
+        auto_bound = True
+        _LOGGER.info(
+            "Node 0x%04X: Composition Data unanswered; discovered auto-bound models: %s",
+            node.unicast,
+            ", ".join(sorted(probed)),
+        )
 
     result = ConfigureResult()
     bindable = [role for role, _ in BIND_ORDER if role in node.models]
-    for role, model_id in BIND_ORDER:
-        if role not in node.models:
-            continue
-        element = node.models[role]
-        if await _config_step(
-            link,
-            node,
-            config_model_app_bind(element, network.app_key_index, model_id),
-            OP_MODEL_APP_STATUS,
-            f"bind {role}",
-            timeout=config_timeout,
-        ):
-            result.bound.append(role)
-    if bindable and not result.bound:
-        raise ConfigureError("bind", "no model could be bound to the AppKey")
+    if auto_bound:
+        # Models were discovered via AppKey-secured Get requests, proving the firmware
+        # auto-bound them when AppKey Add succeeded.
+        result.bound.extend(bindable)
+    else:
+        for role, model_id in BIND_ORDER:
+            if role not in node.models:
+                continue
+            element = node.models[role]
+            if await _config_step(
+                link,
+                node,
+                config_model_app_bind(element, network.app_key_index, model_id),
+                OP_MODEL_APP_STATUS,
+                f"bind {role}",
+                timeout=config_timeout,
+            ):
+                result.bound.append(role)
+        if bindable and not result.bound:
+            if await _verify_auto_bound(link, node, bindable):
+                auto_bound = True
+                result.bound.extend(bindable)
+                _LOGGER.info(
+                    "Node 0x%04X: Model App Bind unanswered, but AppKey access works (auto-bound)",
+                    node.unicast,
+                )
+            else:
+                raise ConfigureError("bind", "no model could be bound to the AppKey")
 
     if publish:
+        pub_timeout = proxy.REQUEST_TIMEOUT if auto_bound else config_timeout
+        pub_attempts = PROBE_ATTEMPTS if auto_bound else None
         for role, model_id in BIND_ORDER:
             if role not in result.bound:
                 continue
@@ -155,16 +231,21 @@ async def configure_node(
                 access,
                 OP_PUBLICATION_STATUS,
                 f"publication {role}",
-                timeout=config_timeout,
+                timeout=pub_timeout,
+                attempts=pub_attempts,
             ):
                 result.published.append(role)
+            elif auto_bound:
+                # Auto-bound firmware that skips Config steps also ignores Publication Set;
+                # stop after the first unanswered request instead of stalling setup.
+                break
 
     if ROLE_CTL in result.bound or ROLE_CTL_TEMP in result.bound:
         result.kelvin_range = await _read_range(link, node, result.bound)
         if result.kelvin_range is not None:
             node.kelvin_min, node.kelvin_max = result.kelvin_range
 
-    if ROLE_HEALTH in node.models:
+    if ROLE_HEALTH in node.models and not auto_bound:
         result.health_bound = await _config_step(
             link,
             node,
@@ -185,10 +266,11 @@ async def _config_step(
     what: str,
     *,
     timeout: float | None = None,
+    attempts: int | None = None,
 ) -> bool:
     try:
         reply = await link.request(
-            node.unicast, access, opcode, dev_key=node.dev_key, timeout=timeout
+            node.unicast, access, opcode, dev_key=node.dev_key, timeout=timeout, attempts=attempts
         )
         status = parse_status_code(reply.params)
     except (LinkClosedError, SeqNotSaved):
@@ -200,6 +282,63 @@ async def _config_step(
         _LOGGER.warning("Node 0x%04X: %s rejected (status 0x%02X)", node.unicast, what, status)
         return False
     return True
+
+
+async def _probe_one(link: ProxyLink, address: int, access: bytes, status_opcode: int) -> bool:
+    """True when ``address`` answers an AppKey-secured Get with ``status_opcode``."""
+    try:
+        await link.request(
+            address,
+            access,
+            status_opcode,
+            timeout=proxy.REQUEST_TIMEOUT,
+            attempts=PROBE_ATTEMPTS,
+        )
+    except (LinkClosedError, SeqNotSaved):
+        raise
+    except MeshError:
+        return False
+    return True
+
+
+async def _probe_models(link: ProxyLink, node: MeshNode) -> dict[str, int]:
+    """Discover auto-bound SIG models via AppKey-secured Get requests."""
+    found: dict[str, int] = {}
+    primary = node.unicast
+    probes: tuple[tuple[str, bytes, int], ...] = (
+        (ROLE_ONOFF, onoff_get(), OP_ONOFF_STATUS),
+        (ROLE_LIGHTNESS, lightness_get(), OP_LIGHTNESS_STATUS),
+        (ROLE_CTL, ctl_get(), OP_CTL_STATUS),
+        (ROLE_HSL, hsl_get(), OP_HSL_STATUS),
+    )
+    for role, request, status_opcode in probes:
+        if await _probe_one(link, primary, request, status_opcode):
+            found[role] = primary
+    if ROLE_CTL in found:
+        # Standard SIG Mesh hosts Light CTL Temperature Server on a secondary element when
+        # present; check secondary elements first, then fall back to the primary element.
+        candidates = [*(primary + idx for idx in range(1, node.element_count)), primary]
+        for address in candidates:
+            if await _probe_one(link, address, ctl_temperature_get(), OP_CTL_TEMP_STATUS):
+                found[ROLE_CTL_TEMP] = address
+                break
+    return found
+
+
+async def _verify_auto_bound(link: ProxyLink, node: MeshNode, bindable: list[str]) -> bool:
+    """True if the node already answers AppKey-secured Get requests without Model App Bind."""
+    probes: dict[str, tuple[bytes, int]] = {
+        ROLE_ONOFF: (onoff_get(), OP_ONOFF_STATUS),
+        ROLE_LIGHTNESS: (lightness_get(), OP_LIGHTNESS_STATUS),
+        ROLE_HSL: (hsl_get(), OP_HSL_STATUS),
+        ROLE_CTL: (ctl_get(), OP_CTL_STATUS),
+        ROLE_CTL_TEMP: (ctl_temperature_get(), OP_CTL_TEMP_STATUS),
+    }
+    for role in bindable:
+        probe = probes.get(role)
+        if probe is not None and await _probe_one(link, node.models[role], probe[0], probe[1]):
+            return True
+    return False
 
 
 async def _read_range(link: ProxyLink, node: MeshNode, bound: list[str]) -> tuple[int, int] | None:

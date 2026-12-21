@@ -666,3 +666,82 @@ def test_cancelling_provision_device_closes_the_transport(monkeypatch):
         assert not transport.is_connected
 
     run(scenario())
+
+
+def test_provision_device_runs_on_provisioned_before_closing(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr(provisioner, "START_DELAY", 0)
+        device = SimUnprovisioned("AA:00:00:00:00:28")
+        prov_transport = device.connect()
+        proxy_transport = object()
+        seen_connected = []
+
+        async def open_proxy():
+            return proxy_transport
+
+        prov_transport.async_open_proxy = open_proxy
+
+        class Radio:
+            async def connect_provisioning(self, address):
+                return prov_transport
+
+        from mesh.node import MeshNode
+
+        async def on_provisioned(pt, res):
+            seen_connected.append((prov_transport.is_connected, pt is proxy_transport))
+            return MeshNode(
+                unicast=res.unicast,
+                element_count=res.element_count,
+                dev_key=res.dev_key,
+                models={"onoff": res.unicast, "hsl": res.unicast},
+            )
+
+        result = await provision_device(
+            Radio(),
+            "AA:00:00:00:00:28",
+            net_key=SIM_NET_KEY,
+            net_key_index=0,
+            iv_index=0,
+            assign=assign_0x10,
+            on_provisioned=on_provisioned,
+        )
+        assert seen_connected == [(True, True)]
+        assert result.configured_node is not None
+        assert result.configured_node.models == {"onoff": 0x10, "hsl": 0x10}
+        assert not prov_transport.is_connected
+
+    run(scenario())
+
+
+def test_provision_device_ignores_on_provisioned_errors(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr(provisioner, "START_DELAY", 0)
+        device = SimUnprovisioned("AA:00:00:00:00:29")
+        prov_transport = device.connect()
+
+        async def open_proxy():
+            return device.connect()
+
+        prov_transport.async_open_proxy = open_proxy
+
+        class Radio:
+            async def connect_provisioning(self, address):
+                return prov_transport
+
+        async def on_provisioned(_pt, _res):
+            raise MeshError("setup deferred")
+
+        result = await provision_device(
+            Radio(),
+            "AA:00:00:00:00:29",
+            net_key=SIM_NET_KEY,
+            net_key_index=0,
+            iv_index=0,
+            assign=assign_0x10,
+            on_provisioned=on_provisioned,
+        )
+        assert result.unicast == 0x10
+        assert result.configured_node is None
+        assert not prov_transport.is_connected
+
+    run(scenario())

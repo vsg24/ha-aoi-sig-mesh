@@ -145,14 +145,27 @@ def device_title(device: UnprovisionedDevice) -> str:
 
 
 def provisioned_subentry_data(
-    result: ProvisioningResult, role: str | None, mac: str
+    result: ProvisioningResult,
+    role: str | None,
+    mac: str,
+    *,
+    cid_hint: int | None = None,
 ) -> dict[str, Any]:
-    """A device we just provisioned: models unknown until first connect reads Composition and
-    sets it up. ``role`` None follows the node (light if it has Lightness, else switch)."""
+    """A device we just provisioned: models come from inline setup if it ran, else unknown
+    until first connect. ``role`` None follows the node (light if it has Lightness/CTL/HSL,
+    else switch)."""
+    if result.configured_node is not None:
+        return {
+            **result.configured_node.to_dict(),
+            CONF_ROLE: role,
+            CONF_MAC: mac,
+            CONF_CONFIGURED: True,
+        }
     node = MeshNode(
         unicast=result.unicast,
         element_count=result.element_count,
         dev_key=result.dev_key,
+        cid=cid_hint,
         models={},
     )
     return {**node.to_dict(), CONF_ROLE: role, CONF_MAC: mac, CONF_CONFIGURED: False}
@@ -210,6 +223,8 @@ def nrf_subentry(nrf_node: NrfNode) -> dict[str, Any]:
 def forget_replay(entry: ConfigEntry, result: ProvisioningResult) -> None:
     """The address is new to the network, but a replay entry may outlive a device removed
     while the network was unloaded: the new device starts again at seq 0."""
+    if result.configured_node is not None:
+        return  # inline post-provisioning setup already cleared replay and talked to the node
     if entry.state is ConfigEntryState.LOADED:
         entry.runtime_data.async_forget_node(result.unicast, result.element_count)
 
@@ -475,7 +490,9 @@ class AoiSigMeshConfigFlow(ProvisionSteps, ConfigFlow, domain=DOMAIN):
         """The device is on the mesh: the network sets it up on its next connect."""
         assert self._result is not None and self._device is not None
         result, title = self._result, device_title(self._device)
-        data = provisioned_subentry_data(result, self._role, self._device.address)
+        data = provisioned_subentry_data(
+            result, self._role, self._device.address, cid_hint=self._device.cid_hint
+        )
         unique_id = node_unique_id(result.unicast)
         self._abort_other_device_flows()
         if self._target is not None:
@@ -984,7 +1001,9 @@ class NodeSubentryFlow(ProvisionSteps, ConfigSubentryFlow):
         self._abort_other_device_flows()
         return self.async_create_entry(
             title=device_title(self._device),
-            data=provisioned_subentry_data(result, self._role, self._device.address),
+            data=provisioned_subentry_data(
+                result, self._role, self._device.address, cid_hint=self._device.cid_hint
+            ),
             unique_id=node_unique_id(result.unicast),
         )
 

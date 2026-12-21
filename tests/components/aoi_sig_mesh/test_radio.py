@@ -248,3 +248,15 @@ async def test_connect_provisioning_needs_a_connectable_adapter(hass: HomeAssist
         pytest.raises(MeshError),
     ):
         await HaBluetoothRadio(hass).connect_provisioning("AA:00:00:00:00:01")
+
+
+async def test_unprovisioned_detects_aidot_manufacturer_cid_hint(hass: HomeAssistant) -> None:
+    advert = unprovisioned_info("aa:00:00:00:00:09")
+    advert.manufacturer_data = {0x2304: b"\x00" * 25}
+    with (
+        patch(f"{BT}.async_discovered_service_info", return_value=[advert]),
+        patch(f"{BT}.async_scanner_by_source", return_value=object()),
+    ):
+        (device,) = HaBluetoothRadio(hass).unprovisioned()
+
+    assert device.cid_hint == 0x0504
