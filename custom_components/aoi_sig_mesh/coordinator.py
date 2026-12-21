@@ -864,11 +864,12 @@ class MeshCoordinator:
         from .entity import node_device_info  # entity imports this module
 
         info = node_device_info(self, record)
+        info_dict = info.as_dict() if hasattr(info, "as_dict") else info
         dr.async_get(self.hass).async_update_device(
             device.id,
-            manufacturer=info.get("manufacturer"),
-            model=info.get("model"),
-            sw_version=info.get("sw_version"),
+            manufacturer=info_dict.get("manufacturer"),
+            model=info_dict.get("model"),
+            sw_version=info_dict.get("sw_version"),
         )
 
     async def _async_refresh_all(self, link: ProxyLink) -> None:

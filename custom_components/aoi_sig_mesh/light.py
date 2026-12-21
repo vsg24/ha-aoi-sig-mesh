@@ -32,9 +32,9 @@ from .mesh.quirks import Quirk
 
 LIGHTNESS_MAX = 0xFFFF
 HSL_LIGHTNESS_MAX = 0x7FFF  # In SIG Mesh HSL, 0x8000 (50%) is full color and 0xFFFF is white
-# AiDot vendor property 0x0100 color mode: 0 = White/CCT, 1 = Color/RGB (verified live on SL5C).
-AIDOT_COLOR_MODE_WHITE = 0
-AIDOT_COLOR_MODE_COLOR = 1
+# AiDot vendor property 0x0100 color mode: 1 = White/CCT, 2 = Color/RGB (verified live on SL5C).
+AIDOT_COLOR_MODE_WHITE = 1
+AIDOT_COLOR_MODE_COLOR = 2
 
 
 def brightness_to_lightness(brightness: int) -> int:

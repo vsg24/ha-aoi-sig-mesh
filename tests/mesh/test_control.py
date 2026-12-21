@@ -708,12 +708,13 @@ def test_aidot_version_color_mode_and_effects_codecs():
     ver = parse_aidot_version_status(bytes.fromhex("2100000001040201050a"))
     assert ver is not None
     assert (ver.version, ver.protocol_version) == ("2.1.5", 10)
-    assert parse_aidot_color_mode_status(bytes.fromhex("22000100010100")) == 0
+    assert parse_aidot_color_mode_status(bytes.fromhex("22000100010101")) == 1
+    assert parse_aidot_color_mode_status(bytes.fromhex("22000100010102")) == 2
     assert parse_aidot_custom_effect_status(bytes.fromhex("230a02000b")) == 11
 
     state = NodeState()
     assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "2100000001040201050a")) is not None
-    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "22000100010100")) is not None
+    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "22000100010101")) is not None
     assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "230a02000b")) is not None
     assert (state.firmware_version, state.protocol_version) == ("2.1.5", 10)
-    assert (state.aidot_color_mode, state.effect_slot) == (0, 11)
+    assert (state.aidot_color_mode, state.effect_slot) == (1, 11)

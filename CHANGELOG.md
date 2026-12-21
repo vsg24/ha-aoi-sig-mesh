@@ -11,6 +11,11 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.2.1
+
+- Fix AiDot active color mode (`0x0100`) value mapping to match Linkind SL5C firmware (`1` = White/CCT, `2` = Color/RGB).
+- Avoid Home Assistant 2026.12 `DeviceInfo.get()` deprecation warnings when updating firmware version in the device registry.
+
 ## 0.2.0
 
 - Add native dynamic Light Effects (`Rainbow`, `Sunset`, `Ocean`, `Forest`, `Warm Breath`, `Color Breath`, `Christmas`, `Halloween`, `Party`, plus `off`) to Linkind / AiDot (`CID 0x0504`) lights via AiDot vendor property `0x020A`.

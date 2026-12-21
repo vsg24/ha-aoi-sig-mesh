@@ -203,7 +203,7 @@ class SimNode:
     energy_save: bool = False
     energy_save_factor: int = 80
     firmware_version: tuple[int, int, int, int] = (2, 1, 5, 10)
-    aidot_color_mode: int = 1
+    aidot_color_mode: int = 2
     effect_slot: int = 0
 
     def __post_init__(self) -> None:

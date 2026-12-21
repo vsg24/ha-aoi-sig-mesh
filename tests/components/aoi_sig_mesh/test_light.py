@@ -520,3 +520,9 @@ def test_aidot_hsv_to_hsl_and_separate_brightness() -> None:
     assert coordinator.calls[1]["hsl_lightness"] == round(0.85 * 65535)
     assert coordinator.calls[1]["saturation"] == 65535
     assert light.brightness == 255
+
+    # AiDot 0x0100 color mode sync: 1 = White/CCT, 2 = Color/RGB
+    light.record.state.aidot_color_mode = 1
+    assert light.color_mode == ColorMode.COLOR_TEMP
+    light.record.state.aidot_color_mode = 2
+    assert light.color_mode == ColorMode.HS
