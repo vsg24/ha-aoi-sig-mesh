@@ -11,6 +11,11 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.2.4
+
+- Fix failover past a half-open dead ESPHome proxy: restore `CONNECT_ATTEMPTS = 3` and `CONNECT_TIMEOUT = 65s` so `habluetooth`'s failure penalty (`2 * 0.51 > 1.0`) routes Attempt 3 to local `hci0` instead of stalling across every node until ESPHome's TCP socket expires.
+- Extend `LINK_DOWN_GRACE` to `60s` so entities stay available across the ~43s half-open proxy failover window, and read the actual connected scanner on attach so `Connected via`'s `adapter` attribute immediately reflects the fallback adapter.
+
 ## 0.2.3
 
 - Detect unresponsive/half-open Bluetooth proxy links quickly (2 consecutive unanswered mesh timeouts with zero replies) and immediately fail over without waiting for ESPHome's TCP keepalive timeout or marking all nodes unavailable.

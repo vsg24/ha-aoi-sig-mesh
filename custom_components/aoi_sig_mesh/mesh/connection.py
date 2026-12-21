@@ -28,7 +28,9 @@ BACKOFF_MAX = 60.0
 # A tried proxy's adverts wake the loop at most this often, so one that advertises but cannot
 # be connected still backs off. The first wake after a failure is immediate.
 ADVERT_WAKE_MIN = 15.0
-CONNECT_TIMEOUT = 20.0
+# Must exceed 2 * bleak_retry_connector's 20s attempt timeout + fallback connect so
+# habluetooth's failure penalty (2 * 0.51 > 1.0) routes Attempt 3 past a half-open proxy.
+CONNECT_TIMEOUT = 65.0
 CLOSE_TIMEOUT = 5.0
 DEAD_SOURCE_COOLDOWN = 60.0  # seconds to deprioritize a scanner whose link went unresponsive
 

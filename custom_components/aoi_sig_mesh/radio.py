@@ -20,7 +20,9 @@ from .mesh.errors import MeshError
 from .mesh.provisioner import UnprovisionedDevice, parse_provisioning_service_data
 from .mesh.quirks import CID_AIDOT
 
-CONNECT_ATTEMPTS = 2
+# Needs at least 3 attempts so habluetooth's failure penalty (0.51/failure -> 1.02 after 2)
+# routes Attempt 3 away from a half-open dead ESPHome proxy to local hci0.
+CONNECT_ATTEMPTS = 3
 AIDOT_ADV_MANUFACTURER_ID = 0x2304  # PHYPLUS / AiDot unprovisioned BLE Mesh advert company ID
 
 
@@ -207,6 +209,14 @@ class HaBluetoothRadio:
             use_services_cache=use_services_cache,
             ble_device_callback=_next_device,
         )
+        connected_scanner = getattr(client, "_connected_scanner", None)
+        if connected_scanner is not None and getattr(connected_scanner, "source", None):
+            self.last_connect_source = str(connected_scanner.source)
+            self.last_connect_source_name = (
+                str(connected_scanner.name)
+                if getattr(connected_scanner, "name", None)
+                else self._scanner_name(self.last_connect_source)
+            )
         try:
             await transport.async_attach(client)
         except BaseException:  # includes CancelledError: ConnectionManager cancels connects
