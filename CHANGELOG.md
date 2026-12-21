@@ -11,6 +11,11 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.1.7
+
+- Narrow the SL5C Detection mode select options to the two modes supported by the SL5C solar spotlight firmware (`solar_luminance` / "Luminance (Dusk to Dawn)" and `solar_light` / "Light (Manual)"), while still preserving any other mode if reported by a device.
+- Ignore the `0x0303` Set status acknowledgement byte (`0x00`) during detection mode changes so Home Assistant waits for the follow-up Get without briefly flashing "Off".
+
 ## 0.1.6
 
 - Add Charging and Solar light binary sensors, a Detection mode select entity, and an Energy saving mode switch for Linkind / AiDot SL5C solar spotlights (`CID 0x0504`, `PID 0x6212`) via the AiDot vendor protocol (`0xF01102` / `0xF11102` / `0xF21102`, properties `0x0306`, `0x0303`, and `0x0203`).

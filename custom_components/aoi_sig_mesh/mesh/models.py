@@ -77,15 +77,8 @@ AIDOT_DETECTION_MODE_CODES: dict[str, int] = {
     name: code for code, name in AIDOT_DETECTION_MODES.items()
 }
 AIDOT_SOLAR_DETECTION_OPTIONS: tuple[str, ...] = (
-    "off",
-    "luminance",
-    "light",
-    "motion",
-    "night_light",
-    "security",
     "solar_luminance",
     "solar_light",
-    "solar_motion",
 )
 
 KELVIN_MIN = 800

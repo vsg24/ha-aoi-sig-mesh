@@ -46,7 +46,11 @@ from .mesh.configure import ConfigureError, configure_node
 from .mesh.connection import ConnectionManager, MeshRadio, ProxyCandidate
 from .mesh.control import NodeCommands, NodeState, TidCounter, apply_status, status_is_for
 from .mesh.errors import LinkClosedError, MeshError, MeshTimeout, NoMeshLink, SeqNotSaved
-from .mesh.models import DEFAULT_ENERGY_SAVE_FACTOR, OP_AIDOT_VENDOR_STATUS
+from .mesh.models import (
+    AIDOT_PROP_DETECTION_MODE_NEW,
+    DEFAULT_ENERGY_SAVE_FACTOR,
+    OP_AIDOT_VENDOR_STATUS,
+)
 from .mesh.network import BeaconOutcome, MeshNetwork
 from .mesh.node import ROLE_HEALTH, ROLE_HSL, ROLE_LIGHTNESS, ROLE_ONOFF, MeshNode
 from .mesh.pdu import SecureBeacon
@@ -287,6 +291,7 @@ class MeshCoordinator:
         )
         self._listeners: dict[str | None, list[CALLBACK_TYPE]] = {}
         self._follow_ups: dict[str, CALLBACK_TYPE] = {}
+        self._ignored_detection_ack_tids: set[tuple[int, int]] = set()
         self._unsubs: list[CALLBACK_TYPE] = []
         self._link_down_timer: CALLBACK_TYPE | None = None
         self._no_proxy_timer: CALLBACK_TYPE | None = None
@@ -687,6 +692,16 @@ class MeshCoordinator:
         record.last_seen = dt_util.utcnow()
         record.failures = 0
         record.available = True
+        if (
+            message.opcode == OP_AIDOT_VENDOR_STATUS
+            and len(message.params) == 4
+            and int.from_bytes(message.params[1:3], "little") == AIDOT_PROP_DETECTION_MODE_NEW
+            and (message.src, message.params[0]) in self._ignored_detection_ack_tids
+        ):
+            # 0x0303 Set replies with a 1-byte status code (0x00 = OK), not the active mode;
+            # ignore it so the follow-up Get updates detection_mode without a brief "Off" blip.
+            self._notify(record.subentry_id)
+            return
         onoff_authoritative = (
             Quirk.OFF_VIA_ONOFF in record.quirks and ROLE_ONOFF in record.node.models
         )
@@ -1107,12 +1122,20 @@ class MeshCoordinator:
         before = replace(record.state)
         record.state.detection_mode = mode
         generation = self._begin(record)
-        await self._async_command(
-            record,
-            lambda commands: commands.set_detection_mode(mode),
-            before,
-            generation,
-        )
+        ack_key: tuple[int, int] | None = None
+
+        async def _action(commands: NodeCommands) -> None:
+            nonlocal ack_key
+            tid = self._tids.next(record.node.unicast)
+            ack_key = (record.node.unicast, tid)
+            self._ignored_detection_ack_tids.add(ack_key)
+            await commands.set_detection_mode(mode, tid=tid)
+
+        try:
+            await self._async_command(record, _action, before, generation)
+        finally:
+            if ack_key is not None:
+                self._ignored_detection_ack_tids.discard(ack_key)
 
     async def async_set_energy_save(self, subentry_id: str, enabled: bool) -> None:
         record = self.nodes[subentry_id]

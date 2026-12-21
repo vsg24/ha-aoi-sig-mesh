@@ -253,8 +253,8 @@
           "luminance_lawn": "Luminance lawn",
           "motion_lawn": "Motion lawn",
           "solar_motion": "Solar motion",
-          "solar_luminance": "Solar luminance",
-          "solar_light": "Solar light"
+          "solar_luminance": "Luminance (Dusk to Dawn)",
+          "solar_light": "Light (Manual)"
         }
       }
     },

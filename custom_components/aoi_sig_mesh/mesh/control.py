@@ -371,9 +371,10 @@ class NodeCommands:
                     )
         return answered
 
-    async def set_detection_mode(self, mode: int) -> None:
+    async def set_detection_mode(self, mode: int, *, tid: int | None = None) -> None:
         address = self._node.unicast
-        access = aidot_detection_mode_set(self._tids.next(address), mode)
+        set_tid = self._tids.next(address) if tid is None else tid
+        access = aidot_detection_mode_set(set_tid, mode)
         await self._link.request(address, access, OP_AIDOT_VENDOR_STATUS)
         with contextlib.suppress(MeshTimeout):
             await self._link.request(

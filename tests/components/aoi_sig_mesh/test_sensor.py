@@ -211,7 +211,7 @@ async def test_aidot_sl5c_solar_binary_sensors_select_and_energy_save_switch(
     lamp.charging = True
     lamp.external_power = False
     lamp.solar_light = True
-    lamp.detection_mode = 1  # luminance
+    lamp.detection_mode = 10  # solar_luminance
     lamp.energy_save = False
     lamp.energy_save_factor = 80
     radio.advertise()
@@ -237,7 +237,7 @@ async def test_aidot_sl5c_solar_binary_sensors_select_and_energy_save_switch(
         lambda: (
             hass.states.get(charging_id).state == "on"
             and hass.states.get(solar_id).state == "on"
-            and hass.states.get(mode_id).state == "luminance"
+            and hass.states.get(mode_id).state == "solar_luminance"
             and hass.states.get(energy_id).state == "off"
         )
     )
@@ -246,16 +246,30 @@ async def test_aidot_sl5c_solar_binary_sensors_select_and_energy_save_switch(
     assert hass.states.get(charging_id).attributes["device_class"] == "battery_charging"
     assert hass.states.get(charging_id).attributes["external_power"] is False
     assert hass.states.get(solar_id).attributes["device_class"] == "light"
+    assert hass.states.get(mode_id).attributes["options"] == ["solar_luminance", "solar_light"]
     assert hass.states.get(energy_id).attributes["energy_saving_factor"] == 80
 
-    await hass.services.async_call(
-        "select",
-        "select_option",
-        {"entity_id": mode_id, "option": "off"},
-        blocking=True,
+    seen_modes: list[str] = []
+    unsub = hass.bus.async_listen(
+        "state_changed",
+        lambda event: (
+            seen_modes.append(event.data["new_state"].state)
+            if event.data.get("entity_id") == mode_id and event.data.get("new_state") is not None
+            else None
+        ),
     )
-    assert lamp.detection_mode == 0
-    assert hass.states.get(mode_id).state == "off"
+    try:
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": mode_id, "option": "solar_light"},
+            blocking=True,
+        )
+    finally:
+        unsub()
+    assert lamp.detection_mode == 11
+    assert hass.states.get(mode_id).state == "solar_light"
+    assert "off" not in seen_modes
 
     await hass.services.async_call(
         "switch",

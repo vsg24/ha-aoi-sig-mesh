@@ -425,7 +425,7 @@ class SimNode:
         if opcode == OP_AIDOT_VENDOR_SET:
             if prop_id == AIDOT_PROP_DETECTION_MODE_NEW and len(params) >= 4:
                 self.detection_mode = params[3] & 0x7F
-                payload = header + bytes([self.detection_mode])
+                payload = header + bytes([0x00])
                 return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
             if prop_id == AIDOT_PROP_ENERGY_SAVE_MODE and len(params) >= 5:
                 self.energy_save = bool(params[3])
