@@ -43,9 +43,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: AoiConfigEntry) -> bool:
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_on_stop))
     await coordinator.async_prime()  # the first seq block is on disk before any link starts
     # node devices point at it with via_device, so it must exist before they are created
-    dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id, **network_device_info(coordinator)
-    )
+    net_info = network_device_info(coordinator)
+    net_info_dict = net_info.as_dict() if hasattr(net_info, "as_dict") else net_info
+    dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, **net_info_dict)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     if entry.unique_id in held_networks(hass):  # the import flow releases it
         entry.async_on_unload(

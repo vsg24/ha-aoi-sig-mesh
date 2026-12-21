@@ -11,6 +11,11 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.1.3
+
+- Fall back to connecting directly to known node MACs when no `0x1828` proxy advertisement has been seen yet in passive scans, skip the BLE GATT service cache on those connects so newly provisioned nodes immediately discover `0x1828`, and log available GATT services if `0x1828` is absent.
+- Fix Home Assistant 2026.12 `DeviceInfo` dataclass deprecation warnings.
+
 ## 0.1.2
 
 - Fix Linkind / AiDot SL5C (`CID 0x0504`) quirks: enable `ON_BEFORE_SET`, `IGNORE_VENDOR_OPCODES`, and `BLINK_FOR_IDENTIFY` across all PHYPLUS/AiDot PIDs so turning on with brightness/color works from off and Identify blinks visibly.

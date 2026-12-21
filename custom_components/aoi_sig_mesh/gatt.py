@@ -86,6 +86,8 @@ class BleakGattTransport:
             # Perhaps a table cached before the device was provisioned: drop it, so the next
             # connect discovers the services again.
             self._clear_cache_on_close = True
+            available = ", ".join(str(s.uuid).lower() for s in client.services) or "none"
+            _LOGGER.info("Device has no %s service; GATT services: %s", self._label, available)
             raise MeshError(f"the device has no {self._label} service")
         chars = {str(c.uuid).lower(): c for c in service.characteristics}
         data_in, data_out = chars.get(self._data_in_uuid), chars.get(self._data_out_uuid)
@@ -143,11 +145,11 @@ class BleakGattTransport:
                     async with asyncio.timeout(CACHE_CLEAR_TIMEOUT):
                         await clear_cache()
                 except Exception as err:  # closing must never raise
-                    _LOGGER.debug("Ignoring error while clearing the service cache: %s", err)
+                    _LOGGER.debug("Ignoring error while clearing the service cache: %r", err)
         finally:
             # Always release the link, even if the caller cancels us during the cache clear.
             try:
                 async with asyncio.timeout(DISCONNECT_TIMEOUT):
                     await client.disconnect()
             except Exception as err:  # incl. TimeoutError; a cancel aimed at us still propagates
-                _LOGGER.debug("Ignoring error while disconnecting: %s", err)
+                _LOGGER.debug("Ignoring error while disconnecting: %r", err)

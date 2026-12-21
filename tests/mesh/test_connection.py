@@ -678,3 +678,18 @@ def test_a_wake_during_a_failed_connect_is_not_lost(monkeypatch):
         await h.manager.stop()
 
     run(scenario())
+
+
+def test_known_node_mac_fallback_connects_without_proxy_advert():
+    async def scenario():
+        h = Harness(node_macs={BULB_MAC})
+        h.radio.advertise(BULB_MAC)
+        # Simulate passive scan seeing the node without a 0x1828 proxy advertisement yet.
+        h.radio.proxies = lambda: []
+        assert [c.address for c in h.manager.candidates()] == [BULB_MAC]
+        h.manager.start()
+        await h.until(lambda: h.manager.link is not None)
+        assert h.connected == [BULB_MAC]
+        await h.manager.stop()
+
+    run(scenario())

@@ -158,6 +158,14 @@ class ConnectionManager:
 
     def candidates(self) -> list[ProxyCandidate]:
         found = [c for c in self._radio.proxies() if self.matches(c)]
+        if not found:
+            # Some BLE mesh devices (e.g. PHYPLUS/Linkind SL5C) do not advertise 0x1828 in
+            # passive scans right after PB-GATT provisioning. Try known node MACs directly
+            # while they are visible so post-provisioning setup can run before they time out.
+            for address in sorted(self._node_addresses()):
+                seen = self._radio.last_seen(address)
+                if seen is not None:
+                    found.append(seen)
         found.sort(key=lambda c: -999 if c.rssi is None else c.rssi, reverse=True)
         return found
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Callable
 
 import bleak_retry_connector
@@ -88,7 +89,18 @@ class HaBluetoothRadio:
         return found
 
     async def connect(self, address: str) -> BleakGattTransport:
-        return await self._connect(address, BleakGattTransport(), f"AoI mesh proxy {address}")
+        info = None
+        with contextlib.suppress(RuntimeError):
+            info = bluetooth.async_last_service_info(self._hass, address, connectable=True)
+        # Skip the GATT service cache if we have not seen a 0x1828 proxy advert yet (e.g.
+        # immediately after PB-GATT provisioning when the device just swapped 0x1827 -> 0x1828).
+        use_cache = info is not None and _is_proxy(info)
+        return await self._connect(
+            address,
+            BleakGattTransport(),
+            f"AoI mesh proxy {address}",
+            use_services_cache=use_cache,
+        )
 
     async def connect_provisioning(self, address: str) -> BleakGattTransport:
         """A PB-GATT connection: separate from the network's proxy link, never cached."""
