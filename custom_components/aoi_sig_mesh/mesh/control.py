@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from .config import OP_NODE_RESET_STATUS, config_node_reset
 from .errors import MalformedPDUError, MeshError, MeshTimeout
 from .models import (
+    DEFAULT_ENERGY_SAVE_FACTOR,
     OP_AIDOT_VENDOR_STATUS,
     OP_CTL_STATUS,
     OP_CTL_TEMP_STATUS,
@@ -20,6 +21,11 @@ from .models import (
     OP_LIGHTNESS_STATUS,
     OP_ONOFF_STATUS,
     aidot_battery_get,
+    aidot_detection_mode_get,
+    aidot_detection_mode_set,
+    aidot_energy_save_get,
+    aidot_energy_save_set,
+    aidot_illumination_get,
     ctl_get,
     ctl_set,
     ctl_temperature_set,
@@ -31,6 +37,9 @@ from .models import (
     onoff_get,
     onoff_set,
     parse_aidot_battery_status,
+    parse_aidot_detection_mode_status,
+    parse_aidot_energy_save_status,
+    parse_aidot_illumination_status,
     parse_ctl_status,
     parse_ctl_temperature_status,
     parse_hsl_status,
@@ -68,6 +77,10 @@ class NodeState:
     battery: int | None = None  # 0..100 percent for battery/solar nodes
     charging: bool | None = None
     external_power: bool | None = None
+    solar_light: bool | None = None
+    detection_mode: int | None = None
+    energy_save: bool | None = None
+    energy_save_factor: int | None = None
 
 
 @dataclass(frozen=True)
@@ -158,6 +171,20 @@ def apply_status(
                 state.battery = battery.level
                 state.charging = battery.charging
                 state.external_power = battery.external_power
+                return StatusUpdate(None)
+            solar_light = parse_aidot_illumination_status(message.params)
+            if solar_light is not None:
+                state.solar_light = solar_light
+                return StatusUpdate(None)
+            detection_mode = parse_aidot_detection_mode_status(message.params)
+            if detection_mode is not None:
+                state.detection_mode = detection_mode
+                return StatusUpdate(None)
+            energy_save = parse_aidot_energy_save_status(message.params)
+            if energy_save is not None:
+                state.energy_save = energy_save.enabled
+                if energy_save.factor is not None:
+                    state.energy_save_factor = energy_save.factor
                 return StatusUpdate(None)
     except MalformedPDUError:
         return None
@@ -329,7 +356,46 @@ class NodeCommands:
                     OP_AIDOT_VENDOR_STATUS,
                     attempts=1,
                 )
+        if Quirk.AIDOT_SOLAR in self._quirks:
+            for build in (
+                aidot_illumination_get,
+                aidot_detection_mode_get,
+                aidot_energy_save_get,
+            ):
+                with contextlib.suppress(MeshTimeout):
+                    await self._link.request(
+                        self._node.unicast,
+                        build(self._tids.next(self._node.unicast)),
+                        OP_AIDOT_VENDOR_STATUS,
+                        attempts=1,
+                    )
         return answered
+
+    async def set_detection_mode(self, mode: int) -> None:
+        address = self._node.unicast
+        access = aidot_detection_mode_set(self._tids.next(address), mode)
+        await self._link.request(address, access, OP_AIDOT_VENDOR_STATUS)
+        with contextlib.suppress(MeshTimeout):
+            await self._link.request(
+                address,
+                aidot_detection_mode_get(self._tids.next(address)),
+                OP_AIDOT_VENDOR_STATUS,
+                attempts=1,
+            )
+
+    async def set_energy_save(
+        self, enabled: bool, factor: int = DEFAULT_ENERGY_SAVE_FACTOR
+    ) -> None:
+        address = self._node.unicast
+        access = aidot_energy_save_set(self._tids.next(address), enabled, factor)
+        await self._link.request(address, access, OP_AIDOT_VENDOR_STATUS)
+        with contextlib.suppress(MeshTimeout):
+            await self._link.request(
+                address,
+                aidot_energy_save_get(self._tids.next(address)),
+                OP_AIDOT_VENDOR_STATUS,
+                attempts=1,
+            )
 
     async def reset_node(self) -> None:
         """Config Node Reset (DevKey): the node leaves the network and forgets our keys.

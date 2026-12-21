@@ -199,3 +199,99 @@ async def test_battery_sensor_is_created_for_aidot_sl5c_and_updates(
     assert state.attributes["charging"] is True
     assert state.attributes["external_power"] is False
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_aidot_sl5c_solar_binary_sensors_select_and_energy_save_switch(
+    hass: HomeAssistant,
+    sim: SimMesh,
+    radio: SimRadio,
+) -> None:
+    lamp = sim.add_node("hsl", unicast=0x00B0, aidot_solar=True)
+    lamp.battery = 65
+    lamp.charging = True
+    lamp.external_power = False
+    lamp.solar_light = True
+    lamp.detection_mode = 1  # luminance
+    lamp.energy_save = False
+    lamp.energy_save_factor = 80
+    radio.advertise()
+    data = {**node_data(lamp), "cid": 0x0504, "pid": 0x6212}
+    entry = make_entry(("Spotlight", data))
+    coordinator = await setup_entry(hass, entry)
+    await until(lambda: coordinator.connected)
+
+    registry = er.async_get(hass)
+    charging_id = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{NETWORK_ID}_00b0_charging"
+    )
+    solar_id = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{NETWORK_ID}_00b0_solar_light"
+    )
+    mode_id = registry.async_get_entity_id("select", DOMAIN, f"{NETWORK_ID}_00b0_detection_mode")
+    energy_id = registry.async_get_entity_id(
+        "switch", DOMAIN, f"{NETWORK_ID}_00b0_energy_save_mode"
+    )
+    assert all((charging_id, solar_id, mode_id, energy_id))
+
+    await until(
+        lambda: (
+            hass.states.get(charging_id).state == "on"
+            and hass.states.get(solar_id).state == "on"
+            and hass.states.get(mode_id).state == "luminance"
+            and hass.states.get(energy_id).state == "off"
+        )
+    )
+    await hass.async_block_till_done()
+
+    assert hass.states.get(charging_id).attributes["device_class"] == "battery_charging"
+    assert hass.states.get(charging_id).attributes["external_power"] is False
+    assert hass.states.get(solar_id).attributes["device_class"] == "light"
+    assert hass.states.get(energy_id).attributes["energy_saving_factor"] == 80
+
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": mode_id, "option": "off"},
+        blocking=True,
+    )
+    assert lamp.detection_mode == 0
+    assert hass.states.get(mode_id).state == "off"
+
+    await hass.services.async_call(
+        "switch",
+        "turn_on",
+        {"entity_id": energy_id},
+        blocking=True,
+    )
+    assert lamp.energy_save is True
+    assert hass.states.get(energy_id).state == "on"
+
+    await hass.services.async_call(
+        "switch",
+        "turn_off",
+        {"entity_id": energy_id},
+        blocking=True,
+    )
+    assert lamp.energy_save is False
+    assert hass.states.get(energy_id).state == "off"
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_non_aidot_node_does_not_create_solar_entities(
+    hass: HomeAssistant, bulb_entry: Any
+) -> None:
+    registry = er.async_get(hass)
+    assert (
+        registry.async_get_entity_id("binary_sensor", DOMAIN, f"{NETWORK_ID}_00b0_charging") is None
+    )
+    assert (
+        registry.async_get_entity_id("binary_sensor", DOMAIN, f"{NETWORK_ID}_00b0_solar_light")
+        is None
+    )
+    assert (
+        registry.async_get_entity_id("select", DOMAIN, f"{NETWORK_ID}_00b0_detection_mode") is None
+    )
+    assert (
+        registry.async_get_entity_id("switch", DOMAIN, f"{NETWORK_ID}_00b0_energy_save_mode")
+        is None
+    )

@@ -585,3 +585,89 @@ def test_aidot_battery_codec_and_apply_status():
     update = apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "2a00100001025503"))
     assert update is not None
     assert (state.battery, state.charging, state.external_power) == (85, True, True)
+
+
+def test_aidot_solar_codecs_and_apply_status():
+    from mesh.models import (
+        OP_AIDOT_VENDOR_STATUS,
+        aidot_detection_mode_get,
+        aidot_detection_mode_set,
+        aidot_energy_save_get,
+        aidot_energy_save_set,
+        aidot_illumination_get,
+        parse_aidot_detection_mode_status,
+        parse_aidot_energy_save_status,
+        parse_aidot_illumination_status,
+    )
+
+    assert aidot_illumination_get(0x11) == bytes.fromhex("f11102110603")
+    assert aidot_detection_mode_get(0x12) == bytes.fromhex("f1110212030300")
+    assert aidot_detection_mode_set(0x13, 1) == bytes.fromhex("f0110213030381")
+    assert aidot_detection_mode_set(0x14, 0) == bytes.fromhex("f0110214030380")
+    assert aidot_energy_save_get(0x15) == bytes.fromhex("f11102150302")
+    assert aidot_energy_save_set(0x16, True, 80) == bytes.fromhex("f011021603020150")
+    assert aidot_energy_save_set(0x17, False, 60) == bytes.fromhex("f01102170302003c")
+
+    assert parse_aidot_illumination_status(bytes.fromhex("11060301")) is True
+    assert parse_aidot_illumination_status(bytes.fromhex("11060300")) is False
+    assert parse_aidot_illumination_status(bytes.fromhex("11001001")) is None
+
+    assert parse_aidot_detection_mode_status(bytes.fromhex("12030304")) == 4
+    assert parse_aidot_detection_mode_status(bytes.fromhex("12030381")) == 1
+    assert parse_aidot_detection_mode_status(bytes.fromhex("120b0100010102")) == 2
+    assert parse_aidot_detection_mode_status(bytes.fromhex("1203030102")) is None
+
+    es = parse_aidot_energy_save_status(bytes.fromhex("150302000150"))
+    assert es is not None
+    assert (es.enabled, es.factor) == (True, 80)
+    assert parse_aidot_energy_save_status(bytes.fromhex("15030200")) is None
+    assert parse_aidot_energy_save_status(bytes.fromhex("150302010150")) is None
+
+    state = NodeState()
+    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "11060301")) is not None
+    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "12030304")) is not None
+    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "15030200014b")) is not None
+    assert (
+        state.solar_light,
+        state.detection_mode,
+        state.energy_save,
+        state.energy_save_factor,
+    ) == (
+        True,
+        4,
+        True,
+        75,
+    )
+
+
+def test_aidot_solar_refresh_and_commands():
+    async def scenario():
+        sim = SimMesh()
+        lamp = sim.add_node("hsl", tuya_quirks=True, aidot_solar=True)
+        lamp.battery = 72
+        lamp.charging = True
+        lamp.external_power = False
+        lamp.solar_light = True
+        lamp.detection_mode = 1
+        lamp.energy_save = False
+        lamp.energy_save_factor = 80
+        link, state = await open_link(sim)
+        node = node_for(lamp)
+        quirks = quirks_for(*AIDOT_SOLAR_SPOTLIGHTS_SL5C)
+        commands = NodeCommands(link, node, quirks, TidCounter())
+
+        await commands.refresh()
+        assert (state.battery, state.charging, state.external_power) == (72, True, False)
+        assert (state.solar_light, state.detection_mode, state.energy_save) == (True, 1, False)
+        assert state.energy_save_factor == 80
+
+        await commands.set_detection_mode(4)
+        assert lamp.detection_mode == 4
+        assert state.detection_mode == 4
+
+        await commands.set_energy_save(True, 80)
+        assert lamp.energy_save is True
+        assert state.energy_save is True
+        assert state.energy_save_factor == 80
+
+    run(scenario())

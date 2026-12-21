@@ -24,7 +24,14 @@ from .entity import network_device_info
 from .radio import HaBluetoothRadio
 from .store import NetworkStore
 
-PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.LIGHT, Platform.SENSOR, Platform.SWITCH]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.LIGHT,
+    Platform.SELECT,
+    Platform.SENSOR,
+    Platform.SWITCH,
+]
 
 type AoiConfigEntry = ConfigEntry[MeshCoordinator]
 

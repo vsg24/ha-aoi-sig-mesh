@@ -46,7 +46,7 @@ from .mesh.configure import ConfigureError, configure_node
 from .mesh.connection import ConnectionManager, MeshRadio, ProxyCandidate
 from .mesh.control import NodeCommands, NodeState, TidCounter, apply_status, status_is_for
 from .mesh.errors import LinkClosedError, MeshError, MeshTimeout, NoMeshLink, SeqNotSaved
-from .mesh.models import OP_AIDOT_VENDOR_STATUS
+from .mesh.models import DEFAULT_ENERGY_SAVE_FACTOR, OP_AIDOT_VENDOR_STATUS
 from .mesh.network import BeaconOutcome, MeshNetwork
 from .mesh.node import ROLE_HEALTH, ROLE_HSL, ROLE_LIGHTNESS, ROLE_ONOFF, MeshNode
 from .mesh.pdu import SecureBeacon
@@ -312,6 +312,7 @@ class MeshCoordinator:
                     node_role(subentry.data, node),
                     *capabilities(node),
                     Quirk.AIDOT_BATTERY in quirks_for(node.cid, node.pid),
+                    Quirk.AIDOT_SOLAR in quirks_for(node.cid, node.pid),
                 )
                 if node is not None
                 else ()
@@ -675,7 +676,9 @@ class MeshCoordinator:
         if record is None:
             return
         if is_vendor_opcode(message.opcode):
-            if Quirk.AIDOT_BATTERY in record.quirks and message.opcode == OP_AIDOT_VENDOR_STATUS:
+            if (
+                Quirk.AIDOT_BATTERY in record.quirks or Quirk.AIDOT_SOLAR in record.quirks
+            ) and message.opcode == OP_AIDOT_VENDOR_STATUS:
                 _LOGGER.debug("AiDot vendor status from %s: %s", record.title, message.params.hex())
             else:
                 if Quirk.IGNORE_VENDOR_OPCODES not in record.quirks:
@@ -1095,6 +1098,36 @@ class MeshCoordinator:
         await self._async_command(
             record,
             lambda commands: commands.turn_off(transition_ms=transition_ms, onoff_only=onoff_only),
+            before,
+            generation,
+        )
+
+    async def async_set_detection_mode(self, subentry_id: str, mode: int) -> None:
+        record = self.nodes[subentry_id]
+        before = replace(record.state)
+        record.state.detection_mode = mode
+        generation = self._begin(record)
+        await self._async_command(
+            record,
+            lambda commands: commands.set_detection_mode(mode),
+            before,
+            generation,
+        )
+
+    async def async_set_energy_save(self, subentry_id: str, enabled: bool) -> None:
+        record = self.nodes[subentry_id]
+        before = replace(record.state)
+        factor = (
+            record.state.energy_save_factor
+            if record.state.energy_save_factor is not None
+            else DEFAULT_ENERGY_SAVE_FACTOR
+        )
+        record.state.energy_save = enabled
+        record.state.energy_save_factor = factor
+        generation = self._begin(record)
+        await self._async_command(
+            record,
+            lambda commands: commands.set_energy_save(enabled, factor),
             before,
             generation,
         )

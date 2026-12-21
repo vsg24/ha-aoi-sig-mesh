@@ -30,6 +30,13 @@ from mesh.config import (
 from mesh.crypto import k4
 from mesh.errors import LinkClosedError, MalformedPDUError
 from mesh.models import (
+    AIDOT_PROP_BATTERY,
+    AIDOT_PROP_DETECTION_MODE_NEW,
+    AIDOT_PROP_ENERGY_SAVE_MODE,
+    AIDOT_PROP_ILLUMINATION_STATE,
+    OP_AIDOT_VENDOR_GET,
+    OP_AIDOT_VENDOR_SET,
+    OP_AIDOT_VENDOR_STATUS,
     OP_CTL_GET,
     OP_CTL_SET,
     OP_CTL_SET_UNACK,
@@ -184,6 +191,14 @@ class SimNode:
     refuse_publication: set[int] = field(default_factory=set)
     range_on_temp_element: bool = False  # CTL Temperature Range answered by element 1
     health: bool | None = None  # Health Server: None = the kind's default (all but "onoff")
+    aidot_solar: bool = False
+    battery: int = 80
+    charging: bool = False
+    external_power: bool = False
+    solar_light: bool = False
+    detection_mode: int = 1
+    energy_save: bool = False
+    energy_save_factor: int = 80
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -342,6 +357,8 @@ class SimNode:
                 OP_HEALTH_ATTENTION_STATUS,
                 bytes([self.attention]),
             )
+        if self.aidot_solar and opcode in (OP_AIDOT_VENDOR_GET, OP_AIDOT_VENDOR_SET):
+            return self._aidot_vendor(opcode, params)
         if self.kind == "onoff":
             return []
         if opcode in (OP_LIGHTNESS_GET, OP_LIGHTNESS_SET, OP_LIGHTNESS_SET_UNACK):
@@ -381,6 +398,40 @@ class SimNode:
         if opcode == OP_CTL_TEMP_RANGE_GET:
             params = struct.pack("<BHH", STATUS_SUCCESS, self.kelvin_min, self.kelvin_max)
             return [(self.unicast, encode_opcode(OP_CTL_TEMP_RANGE_STATUS) + params)]
+        return []
+
+    def _aidot_vendor(self, opcode: int, params: bytes) -> list[tuple[int, bytes]]:
+        if len(params) < 3:
+            return []
+        tid = params[0]
+        prop_id = int.from_bytes(params[1:3], "little")
+        header = bytes([tid]) + struct.pack("<H", prop_id)
+        if opcode == OP_AIDOT_VENDOR_GET:
+            if prop_id == AIDOT_PROP_BATTERY:
+                flags = (1 if self.charging else 0) | (2 if self.external_power else 0)
+                payload = header + bytes([0x00, 0x01, 0x02, self.battery, flags])
+                return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
+            if prop_id == AIDOT_PROP_ILLUMINATION_STATE:
+                payload = header + bytes([1 if self.solar_light else 0])
+                return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
+            if prop_id == AIDOT_PROP_DETECTION_MODE_NEW:
+                payload = header + bytes([self.detection_mode & 0x7F])
+                return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
+            if prop_id == AIDOT_PROP_ENERGY_SAVE_MODE:
+                payload = header + bytes(
+                    [0x00, 1 if self.energy_save else 0, self.energy_save_factor]
+                )
+                return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
+        if opcode == OP_AIDOT_VENDOR_SET:
+            if prop_id == AIDOT_PROP_DETECTION_MODE_NEW and len(params) >= 4:
+                self.detection_mode = params[3] & 0x7F
+                payload = header + bytes([self.detection_mode])
+                return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
+            if prop_id == AIDOT_PROP_ENERGY_SAVE_MODE and len(params) >= 5:
+                self.energy_save = bool(params[3])
+                self.energy_save_factor = params[4]
+                payload = header + bytes([0x00])
+                return [(self.unicast, encode_opcode(OP_AIDOT_VENDOR_STATUS) + payload)]
         return []
 
     def _ctl_temperature(self, opcode: int, params: bytes) -> list[tuple[int, bytes]]:
@@ -498,6 +549,7 @@ class SimMesh:
         tuya_quirks: bool = False,
         configured: bool = True,
         health: bool | None = None,
+        aidot_solar: bool = False,
     ) -> SimNode:
         if unicast is None:
             unicast = max(
@@ -511,6 +563,7 @@ class SimMesh:
             tuya_quirks=tuya_quirks,
             has_app_key=configured,
             health=health,
+            aidot_solar=aidot_solar,
         )
         if configured:
             node.bind_all()

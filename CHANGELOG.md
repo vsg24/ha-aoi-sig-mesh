@@ -11,6 +11,10 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.1.6
+
+- Add Charging and Solar light binary sensors, a Detection mode select entity, and an Energy saving mode switch for Linkind / AiDot SL5C solar spotlights (`CID 0x0504`, `PID 0x6212`) via the AiDot vendor protocol (`0xF01102` / `0xF11102` / `0xF21102`, properties `0x0306`, `0x0303`, and `0x0203`).
+
 ## 0.1.5
 
 - Add a Battery sensor (percentage, plus charging and external power attributes) for Linkind / AiDot SL5C solar spotlights (`CID 0x0504`, `PID 0x6212`), polled via the AiDot vendor battery property (`0xF11102` / `0xF21102`, property `0x1000`).

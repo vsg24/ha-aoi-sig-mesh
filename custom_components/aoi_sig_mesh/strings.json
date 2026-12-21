@@ -218,12 +218,44 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "charging": {
+        "name": "Charging",
+        "state_attributes": {
+          "external_power": {
+            "name": "External power"
+          }
+        }
+      },
+      "solar_light": {
+        "name": "Solar light"
+      }
+    },
     "button": {
       "identify": {
         "name": "Identify"
       },
       "reconnect": {
         "name": "Reconnect"
+      }
+    },
+    "select": {
+      "detection_mode": {
+        "name": "Detection mode",
+        "state": {
+          "off": "Off",
+          "luminance": "Luminance (Dusk to Dawn)",
+          "light": "Light",
+          "motion": "Motion",
+          "motion_spotlight": "Motion spotlight",
+          "night_light": "Night light",
+          "security": "Security",
+          "luminance_lawn": "Luminance lawn",
+          "motion_lawn": "Motion lawn",
+          "solar_motion": "Solar motion",
+          "solar_luminance": "Solar luminance",
+          "solar_light": "Solar light"
+        }
       }
     },
     "sensor": {
@@ -254,6 +286,16 @@
           },
           "external_power": {
             "name": "External power"
+          }
+        }
+      }
+    },
+    "switch": {
+      "energy_save_mode": {
+        "name": "Energy saving mode",
+        "state_attributes": {
+          "energy_saving_factor": {
+            "name": "Energy saving factor"
           }
         }
       }

@@ -46,11 +46,47 @@ OP_HSL_SET_UNACK = 0x8277
 OP_HSL_STATUS = 0x8278
 OP_HSL_TARGET_STATUS = 0x8279
 
-# AiDot / Telink vendor model (0x0211:0000) property Get/Status opcodes (wire bytes F1/F2 11 02).
+# AiDot / Telink vendor model (0x0211:0000) property Set/Get/Status opcodes (F0/F1/F2 11 02).
+OP_AIDOT_VENDOR_SET = 0xF01102
 OP_AIDOT_VENDOR_GET = 0xF11102
 OP_AIDOT_VENDOR_STATUS = 0xF21102
+AIDOT_PROP_SWITCH_DETECTION_MODE = 0x010B
+AIDOT_PROP_ENERGY_SAVE_MODE = 0x0203
+AIDOT_PROP_DETECTION_MODE_NEW = 0x0303
+AIDOT_PROP_ILLUMINATION_STATE = 0x0306
 AIDOT_PROP_BATTERY = 0x1000
 BATTERY_MAX = 100
+DEFAULT_ENERGY_SAVE_FACTOR = 80  # 0.8 * 100, default factor used by AiDot app
+
+# AiDot detection mode IDs (shared across solar spotlights and outdoor lights).
+AIDOT_DETECTION_MODES: dict[int, str] = {
+    0: "off",
+    1: "luminance",
+    2: "motion",
+    3: "motion_spotlight",
+    4: "light",
+    5: "night_light",
+    6: "security",
+    7: "luminance_lawn",
+    8: "motion_lawn",
+    9: "solar_motion",
+    10: "solar_luminance",
+    11: "solar_light",
+}
+AIDOT_DETECTION_MODE_CODES: dict[str, int] = {
+    name: code for code, name in AIDOT_DETECTION_MODES.items()
+}
+AIDOT_SOLAR_DETECTION_OPTIONS: tuple[str, ...] = (
+    "off",
+    "luminance",
+    "light",
+    "motion",
+    "night_light",
+    "security",
+    "solar_luminance",
+    "solar_light",
+    "solar_motion",
+)
 
 KELVIN_MIN = 800
 KELVIN_MAX = 20000
@@ -245,6 +281,46 @@ def aidot_battery_get(tid: int) -> bytes:
     return encode_opcode(OP_AIDOT_VENDOR_GET) + struct.pack("<BH", tid & 0xFF, AIDOT_PROP_BATTERY)
 
 
+def aidot_illumination_get(tid: int) -> bytes:
+    """Query AiDot solar panel illumination state (vendor property 0x0306)."""
+    return encode_opcode(OP_AIDOT_VENDOR_GET) + struct.pack(
+        "<BH", tid & 0xFF, AIDOT_PROP_ILLUMINATION_STATE
+    )
+
+
+def aidot_detection_mode_get(tid: int) -> bytes:
+    """Query AiDot current detection mode (new protocol, vendor property 0x0303)."""
+    return encode_opcode(OP_AIDOT_VENDOR_GET) + struct.pack(
+        "<BHB", tid & 0xFF, AIDOT_PROP_DETECTION_MODE_NEW, 0x00
+    )
+
+
+def aidot_detection_mode_set(tid: int, mode: int) -> bytes:
+    """Set AiDot current detection mode (new protocol, vendor property 0x0303)."""
+    if not 0 <= mode <= 0x7F:
+        raise ValueError(f"detection mode {mode} out of range 0-127")
+    return encode_opcode(OP_AIDOT_VENDOR_SET) + struct.pack(
+        "<BHB", tid & 0xFF, AIDOT_PROP_DETECTION_MODE_NEW, 0x80 | mode
+    )
+
+
+def aidot_energy_save_get(tid: int) -> bytes:
+    """Query AiDot energy-saving mode (vendor property 0x0203)."""
+    return encode_opcode(OP_AIDOT_VENDOR_GET) + struct.pack(
+        "<BH", tid & 0xFF, AIDOT_PROP_ENERGY_SAVE_MODE
+    )
+
+
+def aidot_energy_save_set(
+    tid: int, enabled: bool, factor: int = DEFAULT_ENERGY_SAVE_FACTOR
+) -> bytes:
+    """Set AiDot energy-saving mode (vendor property 0x0203)."""
+    clamped = max(0, min(100, int(factor)))
+    return encode_opcode(OP_AIDOT_VENDOR_SET) + struct.pack(
+        "<BHBB", tid & 0xFF, AIDOT_PROP_ENERGY_SAVE_MODE, 1 if enabled else 0, clamped
+    )
+
+
 @dataclass(frozen=True)
 class BatteryStatus:
     """Battery percentage and optional charging/external-power flags from an AiDot node."""
@@ -252,6 +328,14 @@ class BatteryStatus:
     level: int
     charging: bool | None = None
     external_power: bool | None = None
+
+
+@dataclass(frozen=True)
+class EnergySaveStatus:
+    """Energy-saving enable flag and brightness/power saving factor (0-100)."""
+
+    enabled: bool
+    factor: int | None = None
 
 
 @dataclass(frozen=True)
@@ -394,3 +478,46 @@ def parse_aidot_battery_status(params: bytes) -> BatteryStatus | None:
         charging = bool(flags & 0x01)
         external_power = bool(flags & 0x02)
     return BatteryStatus(level=level, charging=charging, external_power=external_power)
+
+
+def parse_aidot_illumination_status(params: bytes) -> bool | None:
+    """Parse AiDot illumination status (property 0x0306, no status byte): True when bright."""
+    if len(params) < 4:
+        return None
+    if int.from_bytes(params[1:3], "little") != AIDOT_PROP_ILLUMINATION_STATE:
+        return None
+    return bool(params[3] & 0x01)
+
+
+def parse_aidot_detection_mode_status(params: bytes) -> int | None:
+    """Parse AiDot detection mode status (property 0x0303 or legacy 0x010B); None if unrelated."""
+    if len(params) < 4:
+        return None
+    prop_id = int.from_bytes(params[1:3], "little")
+    if prop_id == AIDOT_PROP_DETECTION_MODE_NEW:
+        # Fixed-length without status byte: [tid, 0x03, 0x03, mode] (1-byte mode response).
+        if len(params) == 4:
+            return params[3] & 0x7F
+        return None
+    if (
+        prop_id == AIDOT_PROP_SWITCH_DETECTION_MODE
+        and len(params) >= 7
+        and params[3] == 0
+        and params[5] >= 1
+    ):
+        # TLV with status byte: [tid, 0x0B, 0x01, status, type, len, mode]
+        return params[6] & 0x7F
+    return None
+
+
+def parse_aidot_energy_save_status(params: bytes) -> EnergySaveStatus | None:
+    """Parse AiDot energy-saving mode status (property 0x0203, with status byte)."""
+    if len(params) < 5:
+        return None
+    if int.from_bytes(params[1:3], "little") != AIDOT_PROP_ENERGY_SAVE_MODE:
+        return None
+    if params[3] != 0:
+        return None
+    enabled = bool(params[4])
+    factor = params[5] if len(params) >= 6 else None
+    return EnergySaveStatus(enabled=enabled, factor=factor)

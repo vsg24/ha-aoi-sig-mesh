@@ -55,6 +55,10 @@ async def async_get_config_entry_diagnostics(
                     "battery": record.state.battery,
                     "charging": record.state.charging,
                     "external_power": record.state.external_power,
+                    "solar_light": record.state.solar_light,
+                    "detection_mode": record.state.detection_mode,
+                    "energy_save": record.state.energy_save,
+                    "energy_save_factor": record.state.energy_save_factor,
                 },
             }
             for record in coordinator.nodes.values()
