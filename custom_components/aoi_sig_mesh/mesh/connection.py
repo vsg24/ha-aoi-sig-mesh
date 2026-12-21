@@ -41,6 +41,8 @@ class ProxyCandidate:
     rssi: int | None
     service_data: bytes | None  # 0x1828 service data
     seen: float  # time.monotonic() of the advert
+    source: str | None = None  # Bluetooth adapter / scanner ID (e.g. local hci0 or ESPHome proxy)
+    source_name: str | None = None  # Friendly Bluetooth adapter / scanner name
 
 
 class MeshRadio(Protocol):
@@ -92,6 +94,7 @@ class ConnectionManager:
         self._wake = asyncio.Event()
         self._demand = asyncio.Event()
         self._tried: set[str] = set()
+        self._last_source: str | None = None
         self._failed_at: float | None = None  # time.monotonic() the last round failed
         self._advert_woke_at = -math.inf  # time.monotonic() a tried proxy's advert last woke us
         self._skip_delay = False
@@ -304,6 +307,7 @@ class ConnectionManager:
 
     async def _serve(self, link: ProxyLink, candidate: ProxyCandidate) -> None:
         self._link, self._proxy = link, candidate
+        self._last_source = candidate.source
         self.touch()
         self._connected.set()
         if self._reconnect_pending:
@@ -369,8 +373,12 @@ class ConnectionManager:
     def _on_advert(self, candidate: ProxyCandidate) -> None:
         if self._link is not None or not self.matches(candidate):
             return
-        if candidate.address not in self._tried:
-            self._wake.set()  # a proxy the last round did not try
+        if candidate.address not in self._tried or (
+            candidate.source is not None
+            and self._last_source is not None
+            and candidate.source != self._last_source
+        ):
+            self._wake.set()  # a new proxy, or a different Bluetooth adapter/proxy for fallback
             return
         # A proxy that failed and advertises again (say, the bulb is back after a wall
         # power-cycle) is worth a retry before the backoff runs out. At most once per

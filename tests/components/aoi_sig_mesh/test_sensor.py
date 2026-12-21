@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from typing import Any
 
@@ -355,3 +356,56 @@ async def test_non_aidot_node_does_not_create_solar_entities(
         registry.async_get_entity_id("switch", DOMAIN, f"{NETWORK_ID}_00b0_energy_save_mode")
         is None
     )
+
+
+async def test_graceful_roam_upgrades_to_stronger_proxy_when_idle(
+    hass: HomeAssistant,
+    sim: SimMesh,
+    radio: SimRadio,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When connected through a weak local adapter, roam once a stronger proxy sustains +12 dB."""
+    monkeypatch.setattr(coordinator_module, "ROAM_SUSTAIN", 0.05)
+    monkeypatch.setattr(coordinator_module, "ROAM_IDLE_QUIET", 0.0)
+    monkeypatch.setattr(coordinator_module, "ROAM_COOLDOWN", 600.0)
+    lamp = sim.add_node("hsl", unicast=0x00B0)
+    radio.advertise(BULB_MAC, rssi=-68, source="AA:AA:AA:AA:AA:01", source_name="hci0")
+    entry = make_entry(("Yard 1", node_data(lamp, mac=BULB_MAC)))
+    coordinator = await setup_entry(hass, entry)
+    await until(lambda: coordinator.connected and coordinator.proxy_source == "AA:AA:AA:AA:AA:01")
+    await until(lambda: coordinator._refreshing == 0 and not coordinator._pass_lock.locked())
+    assert hass.states.get(VIA).attributes["adapter"] == "hci0"
+
+    # Stronger ESPHome proxy hears the same spotlight at -40 dBm (+28 dB):
+    # active link RSSI must NOT be masked by the other scanner's advert.
+    radio.advertise(BULB_MAC, rssi=-40, source="AA:AA:AA:AA:AA:02", source_name="c5-proxy")
+    await hass.async_block_till_done()
+    assert coordinator.rssi == -68
+
+    # First roam tick starts the sustain timer (does not switch immediately).
+    initial_connects = len(radio.connects)
+    coordinator._roam_tick(dt_util.utcnow())
+    assert len(radio.connects) == initial_connects
+
+    # Wait past ROAM_SUSTAIN, but hold a pending command: must wait until idle.
+    await asyncio.sleep(0.06)
+    record = next(iter(coordinator.nodes.values()))
+    record.pending = 1
+    coordinator._roam_tick(dt_util.utcnow())
+    assert len(radio.connects) == initial_connects
+
+    # Once idle, next tick gracefully hands off to c5-proxy.
+    record.pending = 0
+    coordinator._roam_tick(dt_util.utcnow())
+    await until(lambda: coordinator.connected and coordinator.proxy_source == "AA:AA:AA:AA:AA:02")
+    assert coordinator.rssi == -40
+    assert hass.states.get(VIA).attributes["adapter"] == "c5-proxy"
+
+    # Now at -40 dBm (>= ROAM_GOOD_RSSI) and inside cooldown: another scanner never causes flap.
+    connects_after_roam = len(radio.connects)
+    radio.advertise(BULB_MAC, rssi=-25, source="AA:AA:AA:AA:AA:03", source_name="other-proxy")
+    coordinator._roam_tick(dt_util.utcnow())
+    await asyncio.sleep(0.06)
+    coordinator._roam_tick(dt_util.utcnow())
+    assert len(radio.connects) == connects_after_roam
+    await hass.config_entries.async_unload(entry.entry_id)

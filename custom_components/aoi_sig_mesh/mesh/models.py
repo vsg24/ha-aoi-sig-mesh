@@ -56,6 +56,7 @@ AIDOT_PROP_EFFECT_MODE = 0x0101
 AIDOT_PROP_SWITCH_DETECTION_MODE = 0x010B
 AIDOT_PROP_ENERGY_SAVE_MODE = 0x0203
 AIDOT_PROP_CUSTOM_EFFECT_MODE = 0x020A
+AIDOT_PROP_DEVICE_STATUS_NOTIFY = 0x0302
 AIDOT_PROP_DETECTION_MODE_NEW = 0x0303
 AIDOT_PROP_ILLUMINATION_STATE = 0x0306
 AIDOT_PROP_BATTERY = 0x1000
@@ -493,6 +494,17 @@ class EnergySaveStatus:
 
 
 @dataclass(frozen=True)
+class DeviceStatusNotify:
+    """Unsolicited AiDot state push (property 0x0302): mode, power, brightness, and CCT/RGB."""
+
+    mode: int  # 1 = White/CCT, 2 = Color/RGB
+    on: bool
+    brightness_pct: int  # 0..100
+    kelvin: int | None = None
+    rgb: tuple[int, int, int] | None = None
+
+
+@dataclass(frozen=True)
 class OnOffStatus:
     present: bool
     target: bool | None
@@ -719,3 +731,33 @@ def parse_aidot_custom_effect_status(params: bytes) -> int | None:
     if params[3] != 0:
         return None
     return params[4]
+
+
+def parse_aidot_device_status_notify(params: bytes) -> DeviceStatusNotify | None:
+    """Parse unsolicited AiDot device status push (property 0x0302).
+
+    Wire format after 0xF21102:
+    - White/CCT: ``[tid, 0x02, 0x03, 0x01, (on<<7)|dim_pct, kelvin_lo, kelvin_hi]``
+    - Color/RGB: ``[tid, 0x02, 0x03, 0x02, (on<<7)|dim_pct, r, g, b]``
+    """
+    if len(params) < 5:
+        return None
+    if int.from_bytes(params[1:3], "little") != AIDOT_PROP_DEVICE_STATUS_NOTIFY:
+        return None
+    mode = params[3]
+    flags = params[4]
+    on = bool(flags & 0x80)
+    brightness_pct = min(100, flags & 0x7F)
+    kelvin: int | None = None
+    rgb: tuple[int, int, int] | None = None
+    if mode == 1 and len(params) >= 7:
+        kelvin = int.from_bytes(params[5:7], "little")
+    elif mode == 2 and len(params) >= 8:
+        rgb = (params[5], params[6], params[7])
+    return DeviceStatusNotify(
+        mode=mode,
+        on=on,
+        brightness_pct=brightness_pct,
+        kelvin=kelvin,
+        rgb=rgb,
+    )

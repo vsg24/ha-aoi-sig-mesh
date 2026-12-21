@@ -67,6 +67,12 @@ _LOGGER = logging.getLogger(__name__)
 # Read at call time, so tests can shorten them with monkeypatch.
 POLL_INTERVAL = timedelta(minutes=1)
 RSSI_INTERVAL = timedelta(seconds=60)
+ROAM_CHECK_INTERVAL = timedelta(seconds=10)
+ROAM_GOOD_RSSI = -52  # dBm; already strong enough — do not disturb the active link
+ROAM_RSSI_MARGIN = 12  # dB stronger required before considering a graceful handoff
+ROAM_SUSTAIN = 30.0  # seconds a better path must stay stronger before roaming
+ROAM_COOLDOWN = 600.0  # seconds between automatic roams (prevents oscillation)
+ROAM_IDLE_QUIET = 5.0  # seconds after the last command before an idle handoff
 REPLAY_SAVE_INTERVAL = timedelta(seconds=30)  # replay cache changes are saved in batches
 SAVE_RETRY_MIN = 1.0  # seconds; a failed save is retried, doubling up to SAVE_RETRY_MAX
 SAVE_RETRY_MAX = 60.0
@@ -301,6 +307,11 @@ class MeshCoordinator:
         self.rssi: int | None = None
         self.rssi_seen: float | None = None  # time.monotonic() of the advert
         self.proxy_address: str | None = None
+        self.proxy_source: str | None = None
+        self.proxy_source_name: str | None = None
+        self._last_command_at: float = 0.0
+        self._roam_since: float | None = None
+        self._last_roam_at: float = -float("inf")
         self.pending_iv_jump: SecureBeacon | None = None  # a TOO_FAR beacon awaiting the user
 
     # lookups
@@ -484,6 +495,9 @@ class MeshCoordinator:
         )
         self._unsubs.append(async_track_time_interval(self.hass, self._async_poll, POLL_INTERVAL))
         self._unsubs.append(async_track_time_interval(self.hass, self._rssi_tick, RSSI_INTERVAL))
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self._roam_tick, ROAM_CHECK_INTERVAL)
+        )
         self._unsubs.append(self.radio.subscribe(self._on_advert))
 
     async def async_shutdown(self) -> None:
@@ -532,6 +546,9 @@ class MeshCoordinator:
         self._cancel_link_timers()
         ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_NO_PROXY}_{self.entry.entry_id}")
         self.proxy_address = proxy.address
+        self.proxy_source = proxy.source
+        self.proxy_source_name = proxy.source_name
+        self._roam_since = None
         self.rssi, self.rssi_seen = proxy.rssi, proxy.seen
         self._update_rssi()
         self._notify(None)
@@ -589,6 +606,7 @@ class MeshCoordinator:
         # "Heard since connecting": reset here, not in _async_on_connected, because the
         # proxy's first beacon arrives while the link is still starting (before that runs).
         self._heard = False
+        self._roam_since = None
         self._cancel_configure_retry()
         self._notify(None)
         if not self._stopping:
@@ -915,11 +933,18 @@ class MeshCoordinator:
             record.available = False
             self._notify(record.subentry_id)
 
-    # signal strength
+    # signal strength & graceful proxy roaming
+
+    def _same_source(self, source: str | None) -> bool:
+        return self.proxy_source is None or source is None or source == self.proxy_source
 
     @callback
     def _on_advert(self, candidate: ProxyCandidate) -> None:
-        if candidate.address == self.proxy_address and candidate.rssi is not None:
+        if (
+            candidate.address == self.proxy_address
+            and candidate.rssi is not None
+            and self._same_source(candidate.source)
+        ):
             self.rssi, self.rssi_seen = candidate.rssi, candidate.seen
             self._notify(None)
 
@@ -932,6 +957,7 @@ class MeshCoordinator:
         if (
             seen is not None
             and seen.rssi is not None
+            and self._same_source(seen.source)
             and (self.rssi_seen is None or seen.seen >= self.rssi_seen)
         ):
             self.rssi, self.rssi_seen = seen.rssi, seen.seen
@@ -940,6 +966,80 @@ class MeshCoordinator:
     def _rssi_tick(self, _now: datetime) -> None:
         self._update_rssi()
         self._notify(None)
+
+    def _is_idle_for_roam(self, now: float) -> bool:
+        return (
+            self._refreshing == 0
+            and not self._pass_lock.locked()
+            and not self._follow_ups
+            and not any(record.pending > 0 for record in self.nodes.values())
+            and now - self._last_command_at >= ROAM_IDLE_QUIET
+        )
+
+    @callback
+    def _roam_tick(self, _now: datetime) -> None:
+        """Gracefully switch to a much stronger Bluetooth adapter/proxy when idle."""
+        if (
+            self._stopping
+            or not self.connected
+            or self.manager.idle
+            or self.rssi is None
+            or self.rssi >= ROAM_GOOD_RSSI
+        ):
+            self._roam_since = None
+            return
+        now = time.monotonic()
+        if now - self._last_roam_at < ROAM_COOLDOWN:
+            self._roam_since = None
+            return
+        best: ProxyCandidate | None = None
+        for candidate in self.manager.candidates():
+            if candidate.rssi is None:
+                continue
+            different_source = (
+                candidate.source is not None
+                and self.proxy_source is not None
+                and candidate.source != self.proxy_source
+            )
+            different_node = candidate.address != self.proxy_address
+            if not (different_source or different_node):
+                continue
+            if candidate.rssi - self.rssi >= ROAM_RSSI_MARGIN:
+                best = candidate
+                break
+        if best is None:
+            self._roam_since = None
+            return
+        if self._roam_since is None:
+            self._roam_since = now
+            _LOGGER.debug(
+                "%s: stronger proxy %s (%d dBm via %s) beats current %s (%d dBm via %s); "
+                "waiting %.0fs to confirm",
+                self.entry.title,
+                best.address,
+                best.rssi,
+                best.source_name or best.source or "unknown",
+                self.proxy_address,
+                self.rssi,
+                self.proxy_source_name or self.proxy_source or "unknown",
+                ROAM_SUSTAIN,
+            )
+            return
+        if now - self._roam_since < ROAM_SUSTAIN or not self._is_idle_for_roam(now):
+            return
+        self._last_roam_at = now
+        self._roam_since = None
+        _LOGGER.info(
+            "%s: gracefully roaming from %s (%d dBm via %s) to %s (%d dBm via %s)",
+            self.entry.title,
+            self.proxy_address,
+            self.rssi,
+            self.proxy_source_name or self.proxy_source or "unknown",
+            best.address,
+            best.rssi,
+            best.source_name or best.source or "unknown",
+        )
+        self.manager.reconnect()
 
     # commands (called by entities)
 
@@ -958,6 +1058,7 @@ class MeshCoordinator:
         With ``count_miss`` off, a timeout is not one of the misses that mark a node
         unavailable.
         """
+        self._last_command_at = time.monotonic()
         try:
             if (link := await self._async_command_link()) is None:
                 raise NoMeshLink("no mesh proxy connection")
@@ -989,6 +1090,7 @@ class MeshCoordinator:
             self._revert(record, before, generation)
             raise
         finally:
+            self._last_command_at = time.monotonic()
             if before is not None:  # begun with _begin
                 record.pending -= 1
         if before is not None and record.pending == 0:

@@ -22,13 +22,18 @@ CONNECT_ATTEMPTS = 3
 AIDOT_ADV_MANUFACTURER_ID = 0x2304  # PHYPLUS / AiDot unprovisioned BLE Mesh advert company ID
 
 
-def candidate_from_info(info: bluetooth.BluetoothServiceInfoBleak) -> ProxyCandidate:
+def candidate_from_info(
+    info: bluetooth.BluetoothServiceInfoBleak, *, source_name: str | None = None
+) -> ProxyCandidate:
+    source = getattr(info, "source", None)
     return ProxyCandidate(
         address=info.address.upper(),
         name=info.name or None,
         rssi=info.rssi,
         service_data=info.service_data.get(PROXY_SERVICE_UUID),
         seen=info.time,
+        source=source,
+        source_name=source_name,
     )
 
 
@@ -43,23 +48,40 @@ class HaBluetoothRadio:
     def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
 
+    def _scanner_name(self, source: str | None) -> str | None:
+        if not source:
+            return None
+        with contextlib.suppress(Exception):
+            scanner = bluetooth.async_scanner_by_source(self._hass, source)
+            if scanner is not None and getattr(scanner, "name", None):
+                return str(scanner.name)
+        return None
+
     def proxies(self) -> list[ProxyCandidate]:
         return [
-            candidate_from_info(info)
+            candidate_from_info(info, source_name=self._scanner_name(getattr(info, "source", None)))
             for info in bluetooth.async_discovered_service_info(self._hass, connectable=True)
             if _is_proxy(info)
         ]
 
     def last_seen(self, address: str) -> ProxyCandidate | None:
         info = bluetooth.async_last_service_info(self._hass, address, connectable=False)
-        return candidate_from_info(info) if info is not None else None
+        if info is None:
+            return None
+        return candidate_from_info(
+            info, source_name=self._scanner_name(getattr(info, "source", None))
+        )
 
     def subscribe(self, callback_: Callable[[ProxyCandidate], None]) -> Callable[[], None]:
         @callback
         def _on_advert(
             info: bluetooth.BluetoothServiceInfoBleak, _change: bluetooth.BluetoothChange
         ) -> None:
-            callback_(candidate_from_info(info))
+            callback_(
+                candidate_from_info(
+                    info, source_name=self._scanner_name(getattr(info, "source", None))
+                )
+            )
 
         return bluetooth.async_register_callback(
             self._hass,

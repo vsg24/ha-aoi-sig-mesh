@@ -25,6 +25,7 @@ from .mesh.quirks import Quirk
 
 ATTR_AGE = "age"
 ATTR_ADDRESS = "address"
+ATTR_ADAPTER = "adapter"
 ATTR_CHARGING = "charging"
 ATTR_EXTERNAL_POWER = "external_power"
 
@@ -78,7 +79,10 @@ class ConnectedViaSensor(AoiNetworkEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         proxy = self.coordinator.manager.proxy
-        return {ATTR_ADDRESS: None if proxy is None else proxy.address}
+        return {
+            ATTR_ADDRESS: None if proxy is None else proxy.address,
+            ATTR_ADAPTER: None if proxy is None else (proxy.source_name or proxy.source),
+        }
 
 
 class LastSeenSensor(AoiNodeEntity, SensorEntity):

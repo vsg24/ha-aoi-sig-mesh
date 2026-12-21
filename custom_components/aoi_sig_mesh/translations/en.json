@@ -259,7 +259,7 @@
           "motion_lawn": "Motion lawn",
           "solar_motion": "Solar motion",
           "solar_luminance": "Luminance (Dusk to Dawn)",
-          "solar_light": "Light (Manual)"
+          "solar_light": "Light (Scheduled)"
         }
       }
     },
@@ -277,6 +277,9 @@
         "state_attributes": {
           "address": {
             "name": "Address"
+          },
+          "adapter": {
+            "name": "Adapter"
           }
         }
       },

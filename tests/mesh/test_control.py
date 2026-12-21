@@ -718,3 +718,49 @@ def test_aidot_version_color_mode_and_effects_codecs():
     assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "230a02000b")) is not None
     assert (state.firmware_version, state.protocol_version) == ("2.1.5", 10)
     assert (state.aidot_color_mode, state.effect_slot) == (1, 11)
+
+
+def test_aidot_device_status_notify_0x0302():
+    from mesh.models import OP_AIDOT_VENDOR_STATUS, parse_aidot_device_status_notify
+
+    # White/CCT ON 100% 3000K: tid=15, prop=0302, mode=01, flags=e4 (on|100), kelvin=0bb8 (3000)
+    white_on = parse_aidot_device_status_notify(bytes.fromhex("15020301e4b80b"))
+    assert white_on is not None
+    assert (white_on.mode, white_on.on, white_on.brightness_pct, white_on.kelvin) == (
+        1,
+        True,
+        100,
+        3000,
+    )
+
+    # White/CCT OFF 100% 3000K
+    white_off = parse_aidot_device_status_notify(bytes.fromhex("1602030164b80b"))
+    assert white_off is not None
+    assert (white_off.mode, white_off.on, white_off.brightness_pct, white_off.kelvin) == (
+        1,
+        False,
+        100,
+        3000,
+    )
+
+    # Color/RGB ON 100% cyan (0, 199, 255)
+    color_on = parse_aidot_device_status_notify(bytes.fromhex("29020302e400c7ff"))
+    assert color_on is not None
+    assert (color_on.mode, color_on.on, color_on.brightness_pct, color_on.rgb) == (
+        2,
+        True,
+        100,
+        (0, 199, 255),
+    )
+
+    state = NodeState()
+    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "15020301e4b80b")) is not None
+    assert (state.on, state.aidot_color_mode, state.kelvin, state.lightness) == (
+        True,
+        1,
+        3000,
+        65535,
+    )
+    assert apply_status(state, msg(OP_AIDOT_VENDOR_STATUS, "2b0203026400c7ff")) is not None
+    assert (state.on, state.aidot_color_mode) == (False, 2)
+    assert state.hue is not None and state.saturation == 65535 and state.hsl_lightness == 32768

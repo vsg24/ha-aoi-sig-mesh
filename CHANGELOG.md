@@ -11,6 +11,12 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.2.2
+
+- Add graceful Bluetooth proxy auto-roaming and fast fallback: track the active Bluetooth adapter/scanner (`adapter` attribute on **Connected via**), keep `Signal strength` scoped to the active scanner, gracefully hand off when idle if a clearly stronger proxy/adapter (`>= +12 dB`, current `< -52 dBm`) is sustained for 30s (with 10-minute anti-flapping cooldown), and wake immediately on alternate-scanner adverts after a drop.
+- Parse unsolicited AiDot device status push notifications (`0x0302`) so autonomous or physical-button on/off, brightness, color temperature, and RGB changes update Home Assistant immediately instead of waiting for the 1-minute poll.
+- Relabel SL5C detection mode `solar_light` from "Light (Manual)" to "Light (Scheduled)" to reflect its internal schedule behavior.
+
 ## 0.2.1
 
 - Fix AiDot active color mode (`0x0100`) value mapping to match Linkind SL5C firmware (`1` = White/CCT, `2` = Color/RGB).

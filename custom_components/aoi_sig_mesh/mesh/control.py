@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import colorsys
 import contextlib
 import secrets
 import time
@@ -44,6 +45,7 @@ from .models import (
     parse_aidot_color_mode_status,
     parse_aidot_custom_effect_status,
     parse_aidot_detection_mode_status,
+    parse_aidot_device_status_notify,
     parse_aidot_energy_save_status,
     parse_aidot_illumination_status,
     parse_aidot_version_status,
@@ -218,6 +220,25 @@ def apply_status(
             effect_slot = parse_aidot_custom_effect_status(message.params)
             if effect_slot is not None:
                 state.effect_slot = None if effect_slot == 0 else effect_slot
+                return StatusUpdate(None)
+            notify = parse_aidot_device_status_notify(message.params)
+            if notify is not None:
+                state.on = notify.on
+                if notify.mode in (1, 2):
+                    state.aidot_color_mode = notify.mode
+                if notify.brightness_pct > 0:
+                    state.lightness = max(1, round(notify.brightness_pct * 65535 / 100))
+                if notify.kelvin is not None and 800 <= notify.kelvin <= 20000:
+                    state.kelvin = notify.kelvin
+                if notify.rgb is not None:
+                    r, g, b = notify.rgb
+                    if r or g or b:
+                        h_hsv, s_hsv, _v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+                        l_hsl = 1.0 - s_hsv / 2.0
+                        s_hsl = 1.0 if s_hsv > 0.0 else 0.0
+                        state.hue = round(h_hsv * 65535) % 65536
+                        state.saturation = round(s_hsl * 65535)
+                        state.hsl_lightness = round(l_hsl * 65535)
                 return StatusUpdate(None)
     except MalformedPDUError:
         return None

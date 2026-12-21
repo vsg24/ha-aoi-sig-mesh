@@ -33,6 +33,7 @@ async def async_get_config_entry_diagnostics(
             "connected": coordinator.connected,
             "idle": coordinator.manager.idle,
             "proxy": None if proxy is None else REDACTED,  # the proxy is a node: its MAC too
+            "adapter": coordinator.proxy_source_name,
             "rssi": coordinator.rssi,
             "rssi_age": coordinator.rssi_age,
         },

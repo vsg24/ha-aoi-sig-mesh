@@ -39,6 +39,8 @@ class SimRadio:
         unicast: int | None = None,
         net_key: bytes | None = None,
         name: str | None = None,
+        source: str | None = None,
+        source_name: str | None = None,
     ) -> ProxyCandidate:
         """One 0x1828 advert: Network ID (ours unless given) or a Node Identity.
 
@@ -52,7 +54,15 @@ class SimRadio:
             data = bytes([0x01]) + bytes(16)
         else:
             data = bytes([0x00]) + (network_id or self.mesh.keys.network_id)
-        candidate = ProxyCandidate(address, name, rssi, data, time.monotonic())
+        candidate = ProxyCandidate(
+            address,
+            name,
+            rssi,
+            data,
+            time.monotonic(),
+            source=source,
+            source_name=source_name,
+        )
         self.adverts[address] = candidate
         for callback in list(self._callbacks):
             callback(candidate)
