@@ -441,3 +441,39 @@ async def test_dead_proxy_link_fails_over_to_healthy_scanner_without_unavailable
     assert rec2.available is True
     assert hass.states.get(VIA).attributes["adapter"] == "hci0"
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_offline_node_polling_backs_off_and_ignores_dead_link(
+    hass: HomeAssistant,
+    sim: SimMesh,
+    radio: SimRadio,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Offline/depleted nodes are skipped until OFFLINE_POLL_INTERVAL and use a single probe."""
+    monkeypatch.setattr(coordinator_module, "OFFLINE_POLL_INTERVAL", 1800.0)
+    monkeypatch.setattr(coordinator_module, "VENDOR_POLL_INTERVAL", 1800.0)
+    lamp = sim.add_node("hsl", unicast=0x00B0, aidot_solar=True)
+    radio.advertise(BULB_MAC, rssi=-60, source="AA:AA:AA:AA:AA:01", source_name="hci0")
+    data = {**node_data(lamp, mac=BULB_MAC), "cid": 0x0504, "pid": 0x6212}
+    entry = make_entry(("Yard 4", data))
+    coordinator = await setup_entry(hass, entry)
+    await until(lambda: coordinator.connected and coordinator._refreshing == 0)
+    record = next(iter(coordinator.nodes.values()))
+    assert record.last_vendor_poll is not None
+
+    # Mark node unavailable (e.g. battery hit 9% cutoff) and silence it.
+    record.available = False
+    sim.silent = True
+    before_packets = len(lamp.received)
+    before_connects = len(radio.connects)
+
+    # Poll inside OFFLINE_POLL_INTERVAL: skipped completely (zero wasted mesh traffic).
+    await coordinator._async_refresh(coordinator.manager.link, record, is_poll=True)
+    assert len(lamp.received) == before_packets
+    assert len(radio.connects) == before_connects
+
+    # Even if two offline failures happen, they must NOT trigger dead-link reconnect.
+    coordinator._failed(record)
+    coordinator._failed(record)
+    assert len(radio.connects) == before_connects
+    await hass.config_entries.async_unload(entry.entry_id)

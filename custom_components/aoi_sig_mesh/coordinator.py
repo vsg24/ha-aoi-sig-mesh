@@ -65,7 +65,9 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 # Read at call time, so tests can shorten them with monkeypatch.
-POLL_INTERVAL = timedelta(minutes=1)
+POLL_INTERVAL = timedelta(minutes=15)
+VENDOR_POLL_INTERVAL = 1800.0  # seconds (30 min) between battery/solar/mode vendor polls
+OFFLINE_POLL_INTERVAL = 1800.0  # seconds (30 min) between lightweight probes of unavailable nodes
 RSSI_INTERVAL = timedelta(seconds=60)
 ROAM_CHECK_INTERVAL = timedelta(seconds=10)
 ROAM_GOOD_RSSI = -52  # dBm; already strong enough — do not disturb the active link
@@ -206,6 +208,8 @@ class NodeRecord:
     available: bool = True
     failures: int = 0
     last_seen: datetime | None = None
+    last_vendor_poll: float | None = None  # time.monotonic() of last vendor telemetry refresh
+    last_poll_attempt: float | None = None  # time.monotonic() of last poll attempt
 
 
 class MeshCoordinator:
@@ -899,7 +903,7 @@ class MeshCoordinator:
             sw_version=info_dict.get("sw_version"),
         )
 
-    async def _async_refresh_all(self, link: ProxyLink) -> None:
+    async def _async_refresh_all(self, link: ProxyLink, *, is_poll: bool = False) -> None:
         self._refreshing += 1
         try:
             for index, record in enumerate(list(self.nodes.values())):
@@ -907,14 +911,43 @@ class MeshCoordinator:
                     await asyncio.sleep(REFRESH_STAGGER)
                 if not link.is_connected:
                     return
-                await self._async_refresh(link, record)
+                await self._async_refresh(link, record, is_poll=is_poll)
         finally:
             self._refreshing -= 1
 
-    async def _async_refresh(self, link: ProxyLink, record: NodeRecord) -> None:
+    async def _async_refresh(
+        self, link: ProxyLink, record: NodeRecord, *, is_poll: bool = False
+    ) -> None:
+        now = time.monotonic()
+        has_vendor = bool(
+            record.quirks & (Quirk.AIDOT_BATTERY | Quirk.AIDOT_SOLAR | Quirk.AIDOT_EFFECTS)
+        )
+        if (
+            is_poll
+            and not record.available
+            and record.last_poll_attempt is not None
+            and now - record.last_poll_attempt < OFFLINE_POLL_INTERVAL
+        ):
+            return
+        record.last_poll_attempt = now
         try:
             commands = NodeCommands(link, record.node, record.quirks, self._tids)
-            await commands.refresh()
+            if is_poll and not record.available:
+                await commands.probe()
+                await commands.refresh()
+                if has_vendor:
+                    record.last_vendor_poll = now
+            elif (
+                is_poll
+                and has_vendor
+                and record.last_vendor_poll is not None
+                and now - record.last_vendor_poll < VENDOR_POLL_INTERVAL
+            ):
+                await commands.refresh_sig()
+            else:
+                await commands.refresh()
+                if has_vendor:
+                    record.last_vendor_poll = now
             if Quirk.AIDOT_EFFECTS in record.quirks and record.state.firmware_version is None:
                 await commands.refresh_version()
         except (LinkClosedError, SeqNotSaved) as err:
@@ -922,7 +955,8 @@ class MeshCoordinator:
         except MeshTimeout:
             self._failed(record)
         finally:
-            self.manager.touch()  # only get_link() counts as activity: a long read is too
+            if not is_poll:
+                self.manager.touch()  # only non-poll reads count as activity for idle_timeout
 
     async def _async_poll(self, _now: datetime) -> None:
         if self._refreshing:
@@ -932,11 +966,11 @@ class MeshCoordinator:
             if any(not record.configured for record in self.nodes.values()):
                 self._spawn(self._async_connect_pass(link), "aoi_sig_mesh poll configure")
             else:
-                self._spawn(self._async_refresh_all(link), "aoi_sig_mesh poll")
+                self._spawn(self._async_refresh_all(link, is_poll=True), "aoi_sig_mesh poll")
 
     @callback
     def _failed(self, record: NodeRecord) -> None:
-        if self.connected and not self._stopping:
+        if self.connected and not self._stopping and record.available:
             self._link_timeouts += 1
             self._link_timeout_nodes.add(record.subentry_id)
             dead_link = len(self._link_timeout_nodes) >= LINK_DEAD_TIMEOUTS or (

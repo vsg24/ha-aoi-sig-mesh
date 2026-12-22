@@ -11,6 +11,12 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.2.5
+
+- Drastically reduce battery drain on solar/battery BLE Mesh lights: increase background `POLL_INTERVAL` from 1 minute to 15 minutes (since `0x0302` pushes live state changes immediately) and throttle slow-changing vendor telemetry (`battery`, `solar_light`, `detection_mode`, `energy_save`, `color_mode`) to every 30 minutes.
+- Back off offline (`unavailable`) nodes to a single lightweight `OnOff Get` probe every 30 minutes instead of flooding sleeping/depleted lights with 9 retried requests every poll, and exclude already-`unavailable` nodes from dead-link failover counting.
+- Stop background periodic polls from resetting `idle_timeout` so configuring "Disconnect when idle" cleanly lets the active proxy spotlight sleep.
+
 ## 0.2.4
 
 - Fix failover past a half-open dead ESPHome proxy: restore `CONNECT_ATTEMPTS = 3` and `CONNECT_TIMEOUT = 65s` so `habluetooth`'s failure penalty (`2 * 0.51 > 1.0`) routes Attempt 3 to local `hci0` instead of stalling across every node until ESPHome's TCP socket expires.

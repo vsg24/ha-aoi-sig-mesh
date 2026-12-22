@@ -397,8 +397,12 @@ class NodeCommands:
         access = lightness_set(0, self._tids.next(address), transition_ms=transition_ms)
         await self._link.request(address, access, OP_LIGHTNESS_STATUS)
 
-    async def refresh(self) -> int:
-        """Ask for OnOff, then CTL (or Lightness). Raises MeshTimeout only if nothing answered."""
+    async def probe(self) -> None:
+        """Lightweight single-packet OnOff probe for checking whether an offline node woke up."""
+        await self._link.request(self._address(ROLE_ONOFF), onoff_get(), OP_ONOFF_STATUS)
+
+    async def refresh_sig(self) -> int:
+        """Ask for SIG Mesh state only (OnOff, CTL, Lightness, HSL). Raises MeshTimeout if none."""
         models = self._node.models
         gets: list[tuple[int, bytes, int]] = [
             (self._address(ROLE_ONOFF), onoff_get(), OP_ONOFF_STATUS)
@@ -426,6 +430,10 @@ class NodeCommands:
             answered += 1
         if answered == 0 and last_error is not None:
             raise last_error
+        return answered
+
+    async def refresh_vendor(self) -> None:
+        """Ask for slow-changing AiDot vendor telemetry (battery, solar, modes)."""
         vendor_gets: list[Callable[[int], bytes]] = []
         if Quirk.AIDOT_BATTERY in self._quirks:
             vendor_gets.append(aidot_battery_get)
@@ -443,6 +451,11 @@ class NodeCommands:
                     OP_AIDOT_VENDOR_STATUS,
                     attempts=1,
                 )
+
+    async def refresh(self) -> int:
+        """Ask for SIG state, then AiDot vendor telemetry. Raises MeshTimeout if nothing answers."""
+        answered = await self.refresh_sig()
+        await self.refresh_vendor()
         return answered
 
     async def refresh_version(self) -> None:
