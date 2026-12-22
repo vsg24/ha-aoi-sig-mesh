@@ -11,6 +11,11 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.2.6
+
+- Add an automatic frontend tile battery badge (`tile-battery.js`) so any light tile card (`hui-tile-card`, including Home Assistant's built-in Lights and Overview dashboards) displays a compact battery icon and percentage whenever that lamp's device reports a battery sensor (or `battery_level` attribute).
+- Expose `battery_level` as a state attribute on battery-powered AiDot light entities.
+
 ## 0.2.5
 
 - Drastically reduce battery drain on solar/battery BLE Mesh lights: increase background `POLL_INTERVAL` from 1 minute to 15 minutes (since `0x0302` pushes live state changes immediately) and throttle slow-changing vendor telemetry (`battery`, `solar_light`, `detection_mode`, `energy_save`, `color_mode`) to every 30 minutes.

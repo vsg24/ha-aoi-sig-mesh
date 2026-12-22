@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+from pathlib import Path
+
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant, callback
@@ -36,8 +39,33 @@ PLATFORMS: list[Platform] = [
 
 type AoiConfigEntry = ConfigEntry[MeshCoordinator]
 
+FRONTEND_JS_URL = "/aoi_sig_mesh/tile-battery.js"
+FRONTEND_VERSION = "0.2.6"
+
+
+async def _async_register_frontend(hass: HomeAssistant) -> None:
+    """Register the tile battery badge module once when HA's HTTP/frontend stack is active."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if domain_data.get("_frontend_registered"):
+        return
+    if getattr(hass, "http", None) is None:
+        return
+    js_file = Path(__file__).parent / "frontend" / "tile-battery.js"
+    if not js_file.is_file():
+        return
+    with contextlib.suppress(ImportError):
+        from homeassistant.components.frontend import add_extra_js_url
+        from homeassistant.components.http import StaticPathConfig
+
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(FRONTEND_JS_URL, str(js_file), cache_headers=False)]
+        )
+        add_extra_js_url(hass, f"{FRONTEND_JS_URL}?v={FRONTEND_VERSION}")
+        domain_data["_frontend_registered"] = True
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: AoiConfigEntry) -> bool:
+    await _async_register_frontend(hass)
     store = NetworkStore(hass, entry.entry_id)
     state = await store.async_load()
     coordinator = MeshCoordinator(hass, entry, HaBluetoothRadio(hass), store, state)

@@ -318,6 +318,7 @@ async def test_aidot_sl5c_solar_binary_sensors_select_and_energy_save_switch(
         )
     )
     assert "Rainbow" in hass.states.get(light_id).attributes["effect_list"]
+    assert hass.states.get(light_id).attributes["battery_level"] == 65
 
     await hass.services.async_call(
         "light",

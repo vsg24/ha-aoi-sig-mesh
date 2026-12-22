@@ -158,6 +158,15 @@ class AoiLight(AoiNodeEntity, LightEntity):
         return self.record.state.on
 
     @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if (
+            Quirk.AIDOT_BATTERY in getattr(self.record, "quirks", Quirk.NONE)
+            and self.record.state.battery is not None
+        ):
+            return {"battery_level": self.record.state.battery}
+        return None
+
+    @property
     def brightness(self) -> int | None:
         if (
             ColorMode.ONOFF in self._attr_supported_color_modes
