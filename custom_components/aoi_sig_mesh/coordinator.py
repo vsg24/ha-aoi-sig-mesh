@@ -319,6 +319,7 @@ class MeshCoordinator:
         self._last_roam_at: float = -float("inf")
         self._link_timeouts: int = 0
         self._link_timeout_nodes: set[str] = set()
+        self._idle_syncing: bool = False
         self.pending_iv_jump: SecureBeacon | None = None  # a TOO_FAR beacon awaiting the user
 
     # lookups
@@ -561,10 +562,12 @@ class MeshCoordinator:
         self.rssi, self.rssi_seen = proxy.rssi, proxy.seen
         self._update_rssi()
         self._notify(None)
-        await self._async_connect_pass(link)
+        idle_sync = self._idle_syncing
+        self._idle_syncing = False
+        await self._async_connect_pass(link, is_poll=idle_sync)
         self._check_keys()
 
-    async def _async_connect_pass(self, link: ProxyLink) -> None:
+    async def _async_connect_pass(self, link: ProxyLink, *, is_poll: bool = False) -> None:
         """Set up the nodes that are not set up yet, then read every node's state.
 
         One pass at a time, so a catch-up after a failed save never sets up a node twice.
@@ -582,7 +585,7 @@ class MeshCoordinator:
                 self._schedule_configure_retry()
             elif not any(not record.configured for record in self.nodes.values()):
                 self._cancel_configure_retry()
-            await self._async_refresh_all(link)
+            await self._async_refresh_all(link, is_poll=is_poll)
 
     @callback
     def _schedule_configure_retry(self) -> None:
@@ -958,6 +961,20 @@ class MeshCoordinator:
             if not is_poll:
                 self.manager.touch()  # only non-poll reads count as activity for idle_timeout
 
+    async def _async_idle_sync(self) -> None:
+        """Briefly wake an idle-disconnected link during periodic poll to sync state & battery."""
+        if self._stopping or self._refreshing or not self.manager.idle:
+            return
+        self._idle_syncing = True
+        try:
+            await self.manager.get_link(COMMAND_CONNECT_TIMEOUT)
+        except MeshTimeout:
+            self._idle_syncing = False
+            _LOGGER.debug("%s: idle sync skipped; no mesh proxy reachable", self.entry.title)
+        except BaseException:
+            self._idle_syncing = False
+            raise
+
     async def _async_poll(self, _now: datetime) -> None:
         if self._refreshing:
             _LOGGER.debug("%s: the last round of reads is still running", self.entry.title)
@@ -967,6 +984,8 @@ class MeshCoordinator:
                 self._spawn(self._async_connect_pass(link), "aoi_sig_mesh poll configure")
             else:
                 self._spawn(self._async_refresh_all(link, is_poll=True), "aoi_sig_mesh poll")
+        elif self.manager.idle and not self._idle_syncing and not self._stopping:
+            self._spawn(self._async_idle_sync(), "aoi_sig_mesh idle sync")
 
     @callback
     def _failed(self, record: NodeRecord) -> None:

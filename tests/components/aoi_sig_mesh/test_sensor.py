@@ -478,3 +478,32 @@ async def test_offline_node_polling_backs_off_and_ignores_dead_link(
     coordinator._failed(record)
     assert len(radio.connects) == before_connects
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_idle_network_wakes_on_poll_to_sync_autonomous_changes(
+    hass: HomeAssistant,
+    sim: SimMesh,
+    radio: SimRadio,
+) -> None:
+    """An idle-disconnected network briefly wakes on POLL_INTERVAL to pick up local state."""
+    from custom_components.aoi_sig_mesh.const import CONF_IDLE_TIMEOUT, CONF_PUBLISH_SETUP
+
+    lamp = sim.add_node("hsl", unicast=0x00B0, aidot_solar=True)
+    radio.advertise(BULB_MAC, rssi=-60, source="AA:AA:AA:AA:AA:01", source_name="hci0")
+    data = {**node_data(lamp, mac=BULB_MAC), "cid": 0x0504, "pid": 0x6212}
+    entry = make_entry(
+        ("Yard 3", data),
+        options={CONF_IDLE_TIMEOUT: 0.005, CONF_PUBLISH_SETUP: True},  # 0.3s idle disconnect
+    )
+    coordinator = await setup_entry(hass, entry)
+    await until(lambda: coordinator.connected and coordinator._refreshing == 0)
+    await until(lambda: coordinator.manager.idle and not coordinator.connected)
+
+    # Light turns itself on autonomously (e.g. Dusk-to-Dawn) while HA is idle-disconnected.
+    lamp.on = True
+    lamp.battery = 42
+    async_fire_time_changed(hass, dt_util.utcnow() + coordinator_module.POLL_INTERVAL)
+    await until(lambda: next(iter(coordinator.nodes.values())).state.on is True)
+    # Then returns cleanly to idle sleep.
+    await until(lambda: coordinator.manager.idle and not coordinator.connected)
+    await hass.config_entries.async_unload(entry.entry_id)

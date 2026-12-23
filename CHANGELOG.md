@@ -11,6 +11,10 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.2.7
+
+- Briefly wake idle-disconnected networks (`idle_timeout > 0`) on the 15-minute `POLL_INTERVAL` to sync autonomous on/off changes (such as Dusk-to-Dawn lighting) and battery/solar telemetry before returning to idle sleep, while still respecting offline-node backoff and vendor-poll throttling.
+
 ## 0.2.6
 
 - Add an automatic frontend tile battery badge (`tile-battery.js`) so any light tile card (`hui-tile-card`, including Home Assistant's built-in Lights and Overview dashboards) displays a compact battery icon and percentage whenever that lamp's device reports a battery sensor (or `battery_level` attribute).
