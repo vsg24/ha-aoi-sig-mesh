@@ -4,7 +4,7 @@ This integration holds the keys of your Bluetooth mesh network. Anyone with thos
 
 ## Reporting a problem
 
-Report it privately through [GitHub's private reporting](https://github.com/pratikthorat/ha-aoi-sig-mesh/security/advisories/new), not in a public issue. Include what you found, how to reproduce it, and what an attacker could do with it. You should hear back within a week.
+Report it privately through [GitHub's private reporting](https://github.com/vsg24/ha-aoi-sig-mesh/security/advisories/new), not in a public issue. Include what you found, how to reproduce it, and what an attacker could do with it. You should hear back within a week.
 
 Only the latest release gets fixes.
 
