@@ -11,6 +11,11 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.2.8
+
+- Increase `COMMAND_CONNECT_TIMEOUT` from 15s to 30s so on-demand wakeups from idle succeed reliably even over weaker local Bluetooth links (`~-81 dBm`).
+- Shorten `POLL_INTERVAL` (and idle wake-to-sync interval) from 15 minutes to 10 minutes for faster state synchronization while keeping 30-minute vendor telemetry throttling and offline-node backoff.
+
 ## 0.2.7
 
 - Briefly wake idle-disconnected networks (`idle_timeout > 0`) on the 15-minute `POLL_INTERVAL` to sync autonomous on/off changes (such as Dusk-to-Dawn lighting) and battery/solar telemetry before returning to idle sleep, while still respecting offline-node backoff and vendor-poll throttling.

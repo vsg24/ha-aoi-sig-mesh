@@ -65,7 +65,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 # Read at call time, so tests can shorten them with monkeypatch.
-POLL_INTERVAL = timedelta(minutes=15)
+POLL_INTERVAL = timedelta(minutes=10)
 VENDOR_POLL_INTERVAL = 1800.0  # seconds (30 min) between battery/solar/mode vendor polls
 OFFLINE_POLL_INTERVAL = 1800.0  # seconds (30 min) between lightweight probes of unavailable nodes
 RSSI_INTERVAL = timedelta(seconds=60)
@@ -85,7 +85,7 @@ NO_PROXY_ISSUE_AFTER = 600.0  # seconds without a link before the repair issue
 FAILURES_UNAVAILABLE = 3  # unanswered requests in a row
 LINK_DEAD_TIMEOUTS = 2  # unanswered timeouts with zero replies before failing over the link
 REFRESH_STAGGER = 0.3  # seconds between nodes when reading every node's state
-COMMAND_CONNECT_TIMEOUT = 15.0
+COMMAND_CONNECT_TIMEOUT = 30.0
 SAVE_WAIT = 10.0  # seconds a command waits for its seq block's save before giving up
 CONFIGURE_TIMEOUT = 90.0
 FOLLOW_UP_MARGIN = 0.5  # seconds after a transition ends before reading the final state
