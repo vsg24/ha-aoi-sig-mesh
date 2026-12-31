@@ -110,10 +110,12 @@
         "title": "Network options",
         "data": {
           "idle_timeout": "Disconnect when idle",
+          "poll_interval": "Poll interval",
           "publish_setup": "Ask devices to report changes"
         },
         "data_description": {
           "idle_timeout": "Minutes without commands before the Bluetooth connection is closed. 0 keeps it open, so changes made at the device show up at once.",
+          "poll_interval": "Minutes between background state and battery checks. 0 disables periodic polling.",
           "publish_setup": "When a device is set up, point its status publication at Home Assistant."
         }
       }

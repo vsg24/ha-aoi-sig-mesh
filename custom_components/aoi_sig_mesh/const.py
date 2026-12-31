@@ -20,8 +20,10 @@ CONF_IV_INDEX: Final = "iv_index"  # IV index at import; the Store wins once it 
 
 # entry.options
 CONF_IDLE_TIMEOUT: Final = "idle_timeout"  # minutes; 0 = stay connected
+CONF_POLL_INTERVAL: Final = "poll_interval"  # minutes; 0 = disable periodic polling
 CONF_PUBLISH_SETUP: Final = "publish_setup"
 DEFAULT_IDLE_TIMEOUT: Final = 0
+DEFAULT_POLL_INTERVAL: Final = 10
 DEFAULT_PUBLISH_SETUP: Final = True
 
 # node subentries: MeshNode.to_dict() keys plus these

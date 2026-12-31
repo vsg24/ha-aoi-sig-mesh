@@ -74,7 +74,7 @@ async def test_create_makes_fresh_keys_and_reserves_our_address(hass: HomeAssist
     assert first.data["address"] == 0x0001
     assert (first.data["range_low"], first.data["range_high"]) == (0x0002, 0x7EFF)
     assert (first.data["iv_index"], first.data["net_key_index"]) == (0, 0)
-    assert first.options == {"idle_timeout": 0, "publish_setup": True}
+    assert first.options == {"idle_timeout": 0, "poll_interval": 10, "publish_setup": True}
     assert first.subentries == {}
     keys = {first.data["net_key"], first.data["app_key"], second.data["net_key"]}
     assert len(keys) == 3 and all(len(bytes.fromhex(key)) == 16 for key in keys)

@@ -693,3 +693,35 @@ def test_known_node_mac_fallback_connects_without_proxy_advert():
         await h.manager.stop()
 
     run(scenario())
+
+
+def test_release_if_idle_drops_immediately_without_waiting_for_idle_timeout():
+    async def scenario():
+        h = Harness(idle_timeout=60.0)
+        h.radio.advertise()
+        h.manager.start()
+        await h.until(lambda: h.manager.link is not None)
+        seq = h.manager.activity_seq
+        assert h.manager.release_if_idle(seq) is True
+        await h.until(lambda: h.manager.idle and h.manager.link is None, timeout=1.0)
+        assert h.disconnects == 1
+        await h.manager.stop()
+
+    run(scenario())
+
+
+def test_release_if_idle_keeps_link_when_command_activity_arrived():
+    async def scenario():
+        h = Harness(idle_timeout=60.0)
+        h.radio.advertise()
+        h.manager.start()
+        await h.until(lambda: h.manager.link is not None)
+        seq = h.manager.activity_seq
+        h.manager.touch()  # simulates a real command arriving during an idle sync
+        assert h.manager.release_if_idle(seq) is False
+        await asyncio.sleep(0.05)
+        assert h.manager.link is not None
+        assert not h.manager.idle
+        await h.manager.stop()
+
+    run(scenario())

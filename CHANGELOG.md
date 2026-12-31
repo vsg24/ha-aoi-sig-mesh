@@ -11,6 +11,13 @@ First release.
 - Tested on Home Assistant 2026.5 and 2026.10, with no deprecated calls.
 
 
+## 0.2.9
+
+- Make the background poll interval configurable in **Network options** (`poll_interval`, 0–1440 minutes, default 10; `0` disables periodic polling).
+- Release the Bluetooth proxy link immediately once a background idle-sync poll completes (unless a command touched the link in the meantime) instead of holding the link open for the full `idle_timeout`.
+- Honor Home Assistant's **System options → Enable polling for changes** (`pref_disable_polling`) and reload automatically when toggled.
+- Implement `async_update` on entities so calling `homeassistant.update_entity` refreshes state and vendor telemetry on demand (including waking an idle-disconnected network and returning it to sleep).
+
 ## 0.2.8
 
 - Increase `COMMAND_CONNECT_TIMEOUT` from 15s to 30s so on-demand wakeups from idle succeed reliably even over weaker local Bluetooth links (`~-81 dBm`).

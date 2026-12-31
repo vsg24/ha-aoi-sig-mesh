@@ -106,6 +106,8 @@ class ConnectionManager:
         self._reconnect_pending = False
         self._idle = False
         self._last_activity = 0.0
+        self._activity_seq = 0
+        self._idle_release = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._unsubscribe: Callable[[], None] | None = None
 
@@ -185,13 +187,29 @@ class ConnectionManager:
         )
         return found
 
+    @property
+    def activity_seq(self) -> int:
+        """Monotonic counter incremented on real external activity (commands, reconnects)."""
+        return self._activity_seq
+
     def touch(self) -> None:
         """Note activity, so the idle policy keeps the link a little longer."""
+        self._activity_seq += 1
+        self._idle_release.clear()
         self._last_activity = asyncio.get_running_loop().time()
 
-    async def get_link(self, timeout: float) -> ProxyLink:
+    def release_if_idle(self, since_seq: int) -> bool:
+        """Drop an idle-timeout link now if no real activity arrived since ``since_seq``."""
+        if self._idle_timeout <= 0 or self._link is None or self._activity_seq != since_seq:
+            return False
+        self._demand.clear()
+        self._idle_release.set()
+        return True
+
+    async def get_link(self, timeout: float, *, touch: bool = True) -> ProxyLink:
         """The connected link, connecting on demand. Raises MeshTimeout if none comes up."""
-        self.touch()
+        if touch:
+            self.touch()
         link = self.link
         if link is not None:
             return link
@@ -215,6 +233,8 @@ class ConnectionManager:
             if callable(avoid):
                 avoid(dead_source, DEAD_SOURCE_COOLDOWN)
         self._skip_delay = True
+        self._activity_seq += 1
+        self._idle_release.clear()
         if self._connecting:
             self._reconnect_pending = True  # the link being set up is dropped once it is up
         self._demand.set()
@@ -336,7 +356,8 @@ class ConnectionManager:
         self._last_source = candidate.source
         if candidate.source is not None:
             self._dead_sources.pop(candidate.source, None)
-        self.touch()
+        self._idle_release = asyncio.Event()
+        self._last_activity = asyncio.get_running_loop().time()
         self._connected.set()
         if self._reconnect_pending:
             self._reconnect_pending = False
@@ -380,18 +401,34 @@ class ConnectionManager:
 
     async def _wait_closed_or_idle(self) -> None:
         closed = self._closed
+        release = self._idle_release
         loop = asyncio.get_running_loop()
         while not closed.is_set():
             if self._idle_timeout <= 0:
                 await closed.wait()
+                return
+            if release.is_set() and not self._demand.is_set():
+                _LOGGER.debug("Mesh link idle sync complete: disconnecting")
                 return
             remaining = self._last_activity + self._idle_timeout - loop.time()
             if remaining <= 0:
                 _LOGGER.debug("Mesh link idle for %ss: disconnecting", self._idle_timeout)
                 self._demand.clear()
                 return
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(closed.wait(), remaining)
+            closed_wait = asyncio.create_task(closed.wait())
+            release_wait = asyncio.create_task(release.wait())
+            try:
+                await asyncio.wait(
+                    {closed_wait, release_wait},
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                for waiter in (closed_wait, release_wait):
+                    if not waiter.done():
+                        waiter.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await waiter
 
     def _on_link_closed(self, generation: int) -> None:
         if generation != self._generation:

@@ -112,7 +112,7 @@ async def test_import_creates_the_network_and_disables_the_old_entry(
     assert entry.data["address"] == 0x7F00
     assert entry.data["iv_index"] == 3
     assert entry.data["net_key"] == NET_KEY.hex()
-    assert entry.options == {"idle_timeout": 0, "publish_setup": True}
+    assert entry.options == {"idle_timeout": 0, "poll_interval": 10, "publish_setup": True}
     (subentry,) = entry.subentries.values()
     assert subentry.title == "Mesh CW"
     assert subentry.unique_id == "00b0"

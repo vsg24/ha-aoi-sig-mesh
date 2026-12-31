@@ -29,6 +29,7 @@ from .const import (
     CONF_MAC,
     CONF_NET_KEY,
     CONF_NET_KEY_INDEX,
+    CONF_POLL_INTERVAL,
     CONF_PUBLISH_SETUP,
     CONF_ROLE,
     DEFAULT_IDLE_TIMEOUT,
@@ -320,12 +321,15 @@ class MeshCoordinator:
         self._link_timeouts: int = 0
         self._link_timeout_nodes: set[str] = set()
         self._idle_syncing: bool = False
+        self._idle_sync_seq: int = 0
+        self._idle_sync_force: bool = False
+        self._idle_sync_done: asyncio.Event | None = None
         self.pending_iv_jump: SecureBeacon | None = None  # a TOO_FAR beacon awaiting the user
 
     # lookups
 
     @staticmethod
-    def _snapshot(entry: ConfigEntry) -> tuple[dict[str, Any], dict[str, tuple[Any, ...]]]:
+    def _snapshot(entry: ConfigEntry) -> tuple[dict[str, Any], bool, dict[str, tuple[Any, ...]]]:
         """What entities and connection settings are built from: options, roles, capabilities."""
         nodes: dict[str, tuple[Any, ...]] = {}
         for subentry_id, subentry in entry.subentries.items():
@@ -342,7 +346,7 @@ class MeshCoordinator:
                 if node is not None
                 else ()
             )
-        return dict(entry.options), nodes
+        return dict(entry.options), entry.pref_disable_polling, nodes
 
     def needs_reload(self) -> bool:
         """The entry changed in a way only a reload applies (nodes, roles, capabilities, options).
@@ -494,6 +498,15 @@ class MeshCoordinator:
 
     # lifecycle
 
+    def _poll_interval(self) -> timedelta | None:
+        if self.entry.pref_disable_polling:
+            return None
+        poll_option = self.entry.options.get(CONF_POLL_INTERVAL)
+        if poll_option is None:
+            return POLL_INTERVAL
+        poll_minutes = float(poll_option)
+        return timedelta(minutes=poll_minutes) if poll_minutes > 0 else None
+
     @callback
     def start(self) -> None:
         self._link_down()
@@ -501,7 +514,10 @@ class MeshCoordinator:
         self._unsubs.append(
             async_track_time_interval(self.hass, self._replay_tick, REPLAY_SAVE_INTERVAL)
         )
-        self._unsubs.append(async_track_time_interval(self.hass, self._async_poll, POLL_INTERVAL))
+        if (poll_interval := self._poll_interval()) is not None:
+            self._unsubs.append(
+                async_track_time_interval(self.hass, self._async_poll, poll_interval)
+            )
         self._unsubs.append(async_track_time_interval(self.hass, self._rssi_tick, RSSI_INTERVAL))
         self._unsubs.append(
             async_track_time_interval(self.hass, self._roam_tick, ROAM_CHECK_INTERVAL)
@@ -534,6 +550,9 @@ class MeshCoordinator:
             self._save_retry()
             self._save_retry = None
         self._cancel_configure_retry()
+        if self._idle_sync_done is not None:
+            self._idle_sync_done.set()
+            self._idle_sync_done = None
         await self.manager.stop()
         for task in list(self._tasks):
             task.cancel()
@@ -563,11 +582,24 @@ class MeshCoordinator:
         self._update_rssi()
         self._notify(None)
         idle_sync = self._idle_syncing
+        sync_seq = self._idle_sync_seq
+        sync_force = self._idle_sync_force
+        sync_done = self._idle_sync_done
         self._idle_syncing = False
-        await self._async_connect_pass(link, is_poll=idle_sync)
-        self._check_keys()
+        self._idle_sync_force = False
+        self._idle_sync_done = None
+        try:
+            await self._async_connect_pass(link, is_poll=idle_sync, force=sync_force)
+            self._check_keys()
+        finally:
+            if sync_done is not None:
+                sync_done.set()
+        if idle_sync and not any(record.pending for record in self.nodes.values()):
+            self.manager.release_if_idle(sync_seq)
 
-    async def _async_connect_pass(self, link: ProxyLink, *, is_poll: bool = False) -> None:
+    async def _async_connect_pass(
+        self, link: ProxyLink, *, is_poll: bool = False, force: bool = False
+    ) -> None:
         """Set up the nodes that are not set up yet, then read every node's state.
 
         One pass at a time, so a catch-up after a failed save never sets up a node twice.
@@ -585,7 +617,7 @@ class MeshCoordinator:
                 self._schedule_configure_retry()
             elif not any(not record.configured for record in self.nodes.values()):
                 self._cancel_configure_retry()
-            await self._async_refresh_all(link, is_poll=is_poll)
+            await self._async_refresh_all(link, is_poll=is_poll, force=force)
 
     @callback
     def _schedule_configure_retry(self) -> None:
@@ -906,7 +938,9 @@ class MeshCoordinator:
             sw_version=info_dict.get("sw_version"),
         )
 
-    async def _async_refresh_all(self, link: ProxyLink, *, is_poll: bool = False) -> None:
+    async def _async_refresh_all(
+        self, link: ProxyLink, *, is_poll: bool = False, force: bool = False
+    ) -> None:
         self._refreshing += 1
         try:
             for index, record in enumerate(list(self.nodes.values())):
@@ -914,19 +948,20 @@ class MeshCoordinator:
                     await asyncio.sleep(REFRESH_STAGGER)
                 if not link.is_connected:
                     return
-                await self._async_refresh(link, record, is_poll=is_poll)
+                await self._async_refresh(link, record, is_poll=is_poll, force=force)
         finally:
             self._refreshing -= 1
 
     async def _async_refresh(
-        self, link: ProxyLink, record: NodeRecord, *, is_poll: bool = False
+        self, link: ProxyLink, record: NodeRecord, *, is_poll: bool = False, force: bool = False
     ) -> None:
         now = time.monotonic()
         has_vendor = bool(
             record.quirks & (Quirk.AIDOT_BATTERY | Quirk.AIDOT_SOLAR | Quirk.AIDOT_EFFECTS)
         )
         if (
-            is_poll
+            not force
+            and is_poll
             and not record.available
             and record.last_poll_attempt is not None
             and now - record.last_poll_attempt < OFFLINE_POLL_INTERVAL
@@ -935,13 +970,14 @@ class MeshCoordinator:
         record.last_poll_attempt = now
         try:
             commands = NodeCommands(link, record.node, record.quirks, self._tids)
-            if is_poll and not record.available:
+            if not force and is_poll and not record.available:
                 await commands.probe()
                 await commands.refresh()
                 if has_vendor:
                     record.last_vendor_poll = now
             elif (
-                is_poll
+                not force
+                and is_poll
                 and has_vendor
                 and record.last_vendor_poll is not None
                 and now - record.last_vendor_poll < VENDOR_POLL_INTERVAL
@@ -961,21 +997,47 @@ class MeshCoordinator:
             if not is_poll:
                 self.manager.touch()  # only non-poll reads count as activity for idle_timeout
 
-    async def _async_idle_sync(self) -> None:
-        """Briefly wake an idle-disconnected link during periodic poll to sync state & battery."""
-        if self._stopping or self._refreshing or not self.manager.idle:
+    async def _async_idle_sync(self, *, force: bool = False, wait_done: bool = False) -> None:
+        """Briefly wake an idle-disconnected link to sync state & battery, then sleep again."""
+        if self._stopping:
             return
+        if self._idle_syncing:
+            if wait_done and self._idle_sync_done is not None:
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(COMMAND_CONNECT_TIMEOUT):
+                        await self._idle_sync_done.wait()
+            return
+        if self._refreshing or not self.manager.idle:
+            return
+        done = asyncio.Event()
         self._idle_syncing = True
+        self._idle_sync_seq = self.manager.activity_seq
+        self._idle_sync_force = force
+        self._idle_sync_done = done
         try:
-            await self.manager.get_link(COMMAND_CONNECT_TIMEOUT)
+            await self.manager.get_link(COMMAND_CONNECT_TIMEOUT, touch=False)
+            if wait_done:
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(COMMAND_CONNECT_TIMEOUT):
+                        await done.wait()
         except MeshTimeout:
             self._idle_syncing = False
+            self._idle_sync_force = False
+            if self._idle_sync_done is done:
+                self._idle_sync_done = None
+            done.set()
             _LOGGER.debug("%s: idle sync skipped; no mesh proxy reachable", self.entry.title)
         except BaseException:
             self._idle_syncing = False
+            self._idle_sync_force = False
+            if self._idle_sync_done is done:
+                self._idle_sync_done = None
+            done.set()
             raise
 
     async def _async_poll(self, _now: datetime) -> None:
+        if self.entry.pref_disable_polling:
+            return
         if self._refreshing:
             _LOGGER.debug("%s: the last round of reads is still running", self.entry.title)
             return
@@ -986,6 +1048,19 @@ class MeshCoordinator:
                 self._spawn(self._async_refresh_all(link, is_poll=True), "aoi_sig_mesh poll")
         elif self.manager.idle and not self._idle_syncing and not self._stopping:
             self._spawn(self._async_idle_sync(), "aoi_sig_mesh idle sync")
+
+    async def async_request_refresh(self, subentry_id: str | None = None) -> None:
+        """Refresh one node (or all nodes) on demand, waking an idle link if needed."""
+        if self._stopping:
+            return
+        if (link := self.manager.link) is not None:
+            if subentry_id is not None and (record := self.nodes.get(subentry_id)) is not None:
+                await self._async_refresh(link, record, is_poll=False, force=True)
+            else:
+                await self._async_refresh_all(link, is_poll=False, force=True)
+            return
+        if self.manager.idle or self._idle_syncing:
+            await self._async_idle_sync(force=True, wait_done=True)
 
     @callback
     def _failed(self, record: NodeRecord) -> None:

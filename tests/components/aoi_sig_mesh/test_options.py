@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from types import MappingProxyType
 from typing import Any
 from unittest.mock import patch
@@ -55,13 +56,45 @@ async def test_options_reload_with_the_new_idle_timeout(
     assert result["type"] is FlowResultType.FORM
 
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"idle_timeout": 30, "publish_setup": False}
+        result["flow_id"], {"idle_timeout": 30, "poll_interval": 120, "publish_setup": False}
     )
     await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert bulb_entry.options == {"idle_timeout": 30, "publish_setup": False}
+    assert bulb_entry.options == {
+        "idle_timeout": 30,
+        "poll_interval": 120,
+        "publish_setup": False,
+    }
     assert bulb_entry.runtime_data.manager._idle_timeout == 1800
+    assert bulb_entry.runtime_data._poll_interval() == timedelta(minutes=120)
+
+
+async def test_poll_interval_zero_disables_periodic_polling(
+    hass: HomeAssistant, bulb_entry: Any
+) -> None:
+    result = await hass.config_entries.options.async_init(bulb_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"idle_timeout": 0, "poll_interval": 0, "publish_setup": True}
+    )
+    await hass.async_block_till_done()
+
+    assert bulb_entry.options["poll_interval"] == 0
+    assert bulb_entry.runtime_data._poll_interval() is None
+
+
+async def test_pref_disable_polling_disables_periodic_polling_and_reloads(
+    hass: HomeAssistant, bulb_entry: Any
+) -> None:
+    first = bulb_entry.runtime_data
+    assert first._poll_interval() == timedelta(minutes=10)
+
+    hass.config_entries.async_update_entry(bulb_entry, pref_disable_polling=True)
+    await hass.async_block_till_done()
+
+    second = bulb_entry.runtime_data
+    assert second is not first
+    assert second._poll_interval() is None
 
 
 async def test_changing_the_role_swaps_the_light_for_a_switch(

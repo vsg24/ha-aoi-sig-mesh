@@ -70,6 +70,7 @@ def test_english_translation_is_a_copy_of_strings() -> None:
         "config.abort.already_provisioning",
         "config.abort.network_gone_after_add",
         "options.step.init.data.idle_timeout",
+        "options.step.init.data.poll_interval",
         "options.step.init.data.publish_setup",
         "config_subentries.node.initiate_flow.user",
         "config_subentries.node.initiate_flow.reconfigure",

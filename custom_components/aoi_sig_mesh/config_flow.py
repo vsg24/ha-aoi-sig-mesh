@@ -56,6 +56,7 @@ from .const import (
     CONF_NET_KEY_INDEX,
     CONF_NETWORK,
     CONF_NRF_JSON,
+    CONF_POLL_INTERVAL,
     CONF_PUBLISH_SETUP,
     CONF_RANGE_HIGH,
     CONF_RANGE_LOW,
@@ -64,6 +65,7 @@ from .const import (
     CONF_SOURCE_ENTRY,
     DEFAULT_IDLE_TIMEOUT,
     DEFAULT_NETWORK_NAME,
+    DEFAULT_POLL_INTERVAL,
     DEFAULT_PUBLISH_SETUP,
     DOMAIN,
     NEW_NETWORK_ADDRESS,
@@ -116,6 +118,7 @@ from .provision import (
 from .store import AddressBook
 
 IDLE_TIMEOUT_MAX = 240  # minutes
+POLL_INTERVAL_MAX = 1440  # minutes (24 hours)
 SWAPPED_DOMAINS = (Platform.LIGHT, Platform.SWITCH)  # a node's main entity
 
 _LOGGER = logging.getLogger(__name__)
@@ -199,6 +202,7 @@ def network_data(
 
 DEFAULT_OPTIONS: dict[str, Any] = {
     CONF_IDLE_TIMEOUT: DEFAULT_IDLE_TIMEOUT,
+    CONF_POLL_INTERVAL: DEFAULT_POLL_INTERVAL,
     CONF_PUBLISH_SETUP: DEFAULT_PUBLISH_SETUP,
 }
 
@@ -909,6 +913,7 @@ class AoiSigMeshOptionsFlow(OptionsFlow):
             return self.async_create_entry(
                 data={
                     CONF_IDLE_TIMEOUT: int(user_input[CONF_IDLE_TIMEOUT]),
+                    CONF_POLL_INTERVAL: int(user_input[CONF_POLL_INTERVAL]),
                     CONF_PUBLISH_SETUP: user_input[CONF_PUBLISH_SETUP],
                 }
             )
@@ -922,6 +927,18 @@ class AoiSigMeshOptionsFlow(OptionsFlow):
                     NumberSelectorConfig(
                         min=0,
                         max=IDLE_TIMEOUT_MAX,
+                        step=1,
+                        unit_of_measurement="min",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_POLL_INTERVAL,
+                    default=options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=0,
+                        max=POLL_INTERVAL_MAX,
                         step=1,
                         unit_of_measurement="min",
                         mode=NumberSelectorMode.BOX,

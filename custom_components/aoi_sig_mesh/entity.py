@@ -71,6 +71,10 @@ class AoiEntity(Entity):
             self.coordinator.async_add_listener(self._listener_key, self.async_write_ha_state)
         )
 
+    async def async_update(self) -> None:
+        """Refresh state on demand (e.g. via homeassistant.update_entity)."""
+        await self.coordinator.async_request_refresh(self._listener_key)
+
 
 class AoiNetworkEntity(AoiEntity):
     """An entity of the network's service device."""

@@ -507,3 +507,94 @@ async def test_idle_network_wakes_on_poll_to_sync_autonomous_changes(
     # Then returns cleanly to idle sleep.
     await until(lambda: coordinator.manager.idle and not coordinator.connected)
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_idle_sync_disconnects_immediately_without_waiting_for_idle_timeout(
+    hass: HomeAssistant,
+    sim: SimMesh,
+    radio: SimRadio,
+) -> None:
+    """An idle-sync poll drops the BLE link right after syncing instead of waiting idle_timeout."""
+    from custom_components.aoi_sig_mesh.const import (
+        CONF_IDLE_TIMEOUT,
+        CONF_POLL_INTERVAL,
+        CONF_PUBLISH_SETUP,
+    )
+
+    lamp = sim.add_node("hsl", unicast=0x00B0, aidot_solar=True)
+    radio.advertise(BULB_MAC, rssi=-60, source="AA:AA:AA:AA:AA:01", source_name="hci0")
+    data = {**node_data(lamp, mac=BULB_MAC), "cid": 0x0504, "pid": 0x6212}
+    entry = make_entry(
+        ("Yard 3", data),
+        options={
+            CONF_IDLE_TIMEOUT: 0.005,  # 0.3s to reach initial idle
+            CONF_POLL_INTERVAL: 120,
+            CONF_PUBLISH_SETUP: True,
+        },
+    )
+    coordinator = await setup_entry(hass, entry)
+    await until(lambda: coordinator.connected and coordinator._refreshing == 0)
+    await until(lambda: coordinator.manager.idle and not coordinator.connected)
+
+    # Raise idle_timeout to 60s before the background poll so waiting out idle_timeout would fail.
+    coordinator.manager._idle_timeout = 60.0
+    lamp.on = True
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=120))
+    await until(lambda: next(iter(coordinator.nodes.values())).state.on is True)
+    await until(lambda: coordinator.manager.idle and not coordinator.connected, timeout=2.0)
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_update_entity_refreshes_on_demand_while_idle(
+    hass: HomeAssistant,
+    sim: SimMesh,
+    radio: SimRadio,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """homeassistant.update_entity wakes an idle link, forces fresh telemetry, and sleeps again."""
+    from homeassistant.setup import async_setup_component
+
+    from custom_components.aoi_sig_mesh.const import (
+        CONF_IDLE_TIMEOUT,
+        CONF_POLL_INTERVAL,
+        CONF_PUBLISH_SETUP,
+    )
+
+    assert await async_setup_component(hass, "homeassistant", {})
+    monkeypatch.setattr(coordinator_module, "VENDOR_POLL_INTERVAL", 1800.0)
+    lamp = sim.add_node("hsl", unicast=0x00B0, aidot_solar=True)
+    lamp.battery = 50
+    radio.advertise(BULB_MAC, rssi=-60, source="AA:AA:AA:AA:AA:01", source_name="hci0")
+    data = {**node_data(lamp, mac=BULB_MAC), "cid": 0x0504, "pid": 0x6212}
+    entry = make_entry(
+        ("Yard 3", data),
+        options={
+            CONF_IDLE_TIMEOUT: 0.005,
+            CONF_POLL_INTERVAL: 0,  # periodic polling off
+            CONF_PUBLISH_SETUP: True,
+        },
+    )
+    coordinator = await setup_entry(hass, entry)
+    await until(lambda: coordinator.connected and coordinator._refreshing == 0)
+    await until(lambda: coordinator.manager.idle and not coordinator.connected)
+
+    coordinator.manager._idle_timeout = 60.0
+    lamp.battery = 37
+    lamp.on = True
+    battery_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{NETWORK_ID}_00b0_battery"
+    )
+    assert battery_id is not None
+
+    await hass.services.async_call(
+        "homeassistant",
+        "update_entity",
+        {"entity_id": [battery_id]},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    assert hass.states.get(battery_id).state == "37"
+    assert next(iter(coordinator.nodes.values())).state.on is True
+    await until(lambda: coordinator.manager.idle and not coordinator.connected, timeout=2.0)
+    await hass.config_entries.async_unload(entry.entry_id)
